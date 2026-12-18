@@ -1,0 +1,76 @@
+name: mashora
+
+services:
+  web:
+    image: mashora:latest
+    container_name: mashora
+    build: .
+    command: sh -c "python manage.py migrate --noinput && python manage.py collectstatic --noinput && daphne -b 0.0.0.0 -p 8000 config.asgi:application"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://mashora:mashora@postgres:5432/mashora
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT_URL: http://object-storage:9000
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      object-storage: {condition: service_healthy}
+  celery:
+    image: mashora:latest
+    container_name: mashora-worker
+    build: .
+    command: celery -A config worker -l info
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://mashora:mashora@postgres:5432/mashora
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT_URL: http://object-storage:9000
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  celery-beat:
+    image: mashora:latest
+    container_name: mashora-beat
+    build: .
+    command: celery -A config beat -l info
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://mashora:mashora@postgres:5432/mashora
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT_URL: http://object-storage:9000
+    depends_on:
+      redis: {condition: service_healthy}
+  postgres:
+    image: postgres:16
+    environment: {POSTGRES_DB: mashora, POSTGRES_USER: mashora, POSTGRES_PASSWORD: mashora}
+    ports: ["5433:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U mashora"], interval: 5s, timeout: 5s, retries: 10}
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 3s, retries: 10}
+  object-storage:
+    image: rustfs/rustfs:latest
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-mashora-local}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-mashora-local-secret-0123456789}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+    ports: ["9000:9000", "9001:9001"]
+    volumes: ["objectdata:/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/health/ready >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+volumes:
+  pgdata:
+    name: mashora_pgdata
+  objectdata:
+    name: mashora_objectdata

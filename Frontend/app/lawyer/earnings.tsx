@@ -1,0 +1,123 @@
+import { useCallback, useState } from "react";
+import { Pressable, View } from "react-native";
+import { router, useFocusEffect } from "expo-router";
+import { api, ApiError } from "@/api/client";
+import { BackButton, Button, Card, ErrorNotice, Field, Screen, Text, TopBar } from "@/components/ui";
+import { formatDateTime, formatEGP } from "@/format";
+import type { LawyerFinanceSummary } from "@/types/api";
+import { colors, spacing } from "@/theme";
+
+const withdrawalStatus = {
+  PENDING: "بانتظار موافقة المدير العام",
+  APPROVED: "تمت الموافقة · بانتظار التحويل",
+  REJECTED: "مرفوض",
+  PAID: "تم التحويل",
+} as const;
+
+export default function LawyerEarningsScreen() {
+  const [summary, setSummary] = useState<LawyerFinanceSummary | null>(null);
+  const [amount, setAmount] = useState("");
+  const [destination, setDestination] = useState("");
+  const [method, setMethod] = useState<"WALLET" | "BANK">("WALLET");
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      setError("");
+      setSummary(await api.lawyer.earnings());
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : "تعذر تحميل الأرباح.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useFocusEffect(useCallback(() => { void load(); }, [load]));
+
+  const submit = async () => {
+    if (!summary) return;
+    const requested = Number(amount.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/[^\d]/g, ""));
+    if (!Number.isInteger(requested) || requested < summary.minimumWithdrawal || requested > summary.maximumWithdrawal) {
+      setError(`اكتب مبلغًا من ${summary.minimumWithdrawal} إلى ${summary.maximumWithdrawal} جنيه.`);
+      return;
+    }
+    if (destination.trim().length < 6) {
+      setError("أدخل رقم المحفظة أو بيانات الحساب البنكي لاستلام التحويل.");
+      return;
+    }
+    setSubmitting(true);
+    setError("");
+    setNotice("");
+    try {
+      await api.lawyer.requestWithdrawal({ amount: requested, method, destination: destination.trim() });
+      setAmount("");
+      setDestination("");
+      setNotice("أُرسل طلب السحب إلى المدير العام للمراجعة. سيظهر التحديث هنا.");
+      await load();
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : "تعذر إرسال طلب السحب.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Screen>
+      <TopBar title="الأرباح والسحب" subtitle="توزيع الأرباح وطلبات التحويل" trailing={<BackButton fallback="/(tabs)/profile" />} />
+      {error ? <ErrorNotice message={error} /> : null}
+      {notice ? <Card><Text color={colors.green} weight="bold">{notice}</Text></Card> : null}
+      {loading ? <Text color={colors.muted}>جارٍ تحميل الرصيد…</Text> : null}
+      {summary ? (
+        <>
+          <View style={{ gap: spacing.sm }}>
+            <Money label="إجمالي قيمة الاستشارات المدفوعة" amount={summary.grossEarnings} />
+            <Money label={`حصة المنصة (${summary.commissionPercent}%)`} amount={summary.platformCommission} />
+            <Money label="صافي أرباحك الكلي" amount={summary.totalBalance} />
+            <Money label="رصيد معلق بانتظار اعتماد الإدارة" amount={summary.pendingBalance} accent={colors.orange} />
+            <Money label="أرباح معتمدة" amount={summary.availableBalance} accent={colors.green} />
+            <Money label="المتاح لطلب السحب" amount={summary.withdrawableBalance} accent={colors.navy} />
+            <Money label="مبالغ تم تحويلها لك" amount={summary.withdrawnTotal} />
+          </View>
+          <Card>
+            <Text size={17} weight="bold">طلب سحب</Text>
+            <Text size={12} color={colors.muted}>حدود الطلب: {formatEGP(summary.minimumWithdrawal)} إلى {formatEGP(summary.maximumWithdrawal)}. يراجعه المدير العام، ثم يسجل التحويل بعد إرساله.</Text>
+            <Field label="المبلغ بالجنيه" value={amount} onChangeText={setAmount} keyboardType="number-pad" placeholder="مثال: 1500" />
+            <View style={{ flexDirection: "row", gap: spacing.sm }}>
+              <Button title="محفظة إلكترونية" variant={method === "WALLET" ? "primary" : "outline"} onPress={() => setMethod("WALLET")} />
+              <Button title="تحويل بنكي" variant={method === "BANK" ? "primary" : "outline"} onPress={() => setMethod("BANK")} />
+            </View>
+            <Field label={method === "WALLET" ? "رقم المحفظة" : "بيانات الحساب البنكي / IBAN"} value={destination} onChangeText={setDestination} autoCapitalize="none" />
+            <Button title="إرسال طلب السحب للمراجعة" loading={submitting} disabled={summary.withdrawableBalance < summary.minimumWithdrawal} onPress={() => void submit()} />
+            {summary.withdrawableBalance < summary.minimumWithdrawal ? <Text size={12} color={colors.muted}>لا يوجد رصيد متاح يكفي الحد الأدنى للسحب.</Text> : null}
+          </Card>
+          <Card>
+            <Text size={17} weight="bold">طلبات السحب والتحويلات</Text>
+            {summary.withdrawals.length ? summary.withdrawals.map((item) => (
+              <View key={item.id} style={{ paddingVertical: spacing.xs, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+                <Text weight="bold">{formatEGP(item.amount)} · {withdrawalStatus[item.status]}</Text>
+                <Text size={12} color={colors.muted}>{item.method === "WALLET" ? "محفظة إلكترونية" : "تحويل بنكي"} · {formatDateTime(item.createdAt)}</Text>
+                {item.adminNote ? <Text size={12} color={colors.red}>ملاحظة الإدارة: {item.adminNote}</Text> : null}
+              </View>
+            )) : <Text color={colors.muted}>لم ترسل طلبات سحب بعد.</Text>}
+          </Card>
+          <Card>
+            <Text size={17} weight="bold">تفاصيل الأرباح</Text>
+            {summary.earnings.length ? summary.earnings.map((item) => (
+              <View key={item.id} style={{ paddingVertical: spacing.xs, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+                <Text weight="bold">#{item.consultationNumber} · {item.consultationTitle}</Text>
+                <Text size={12} color={colors.muted}>الإجمالي {formatEGP(item.grossAmount)} · حصة المنصة {formatEGP(item.commissionAmount)}</Text>
+                <Text size={12} color={item.status === "AVAILABLE" ? colors.green : colors.orange} weight="bold">صافي {formatEGP(item.netAmount)} · {item.status === "AVAILABLE" ? "معتمد" : item.status === "PENDING" ? "معلق" : "ملغي"}</Text>
+              </View>
+            )) : <Text color={colors.muted}>ستظهر الأرباح بعد تأكيد دفع الاستشارات.</Text>}
+          </Card>
+        </>
+      ) : null}
+    </Screen>
+  );
+}
+
+function Money({ label, amount, accent = colors.ink }: { label: string; amount: number; accent?: string }) {
+  return <Card style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}><Text size={13} color={colors.muted}>{label}</Text><Text size={16} weight="bold" color={accent}>{formatEGP(amount)}</Text></Card>;
+}

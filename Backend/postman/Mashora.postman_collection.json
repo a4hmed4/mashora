@@ -1,0 +1,10 @@
+{
+  "info": {"name": "Mashora API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+  "variable": [{"key":"baseUrl","value":"http://localhost:8000/api/v1"},{"key":"accessToken","value":""},{"key":"consultationId","value":""}],
+  "item": [
+    {"name":"Request OTP","request":{"method":"POST","header":[{"key":"Content-Type","value":"application/json"}],"url":"{{baseUrl}}/auth/otp/request","body":{"mode":"raw","raw":"{\"identity\":\"01100000001\"}"}}},
+    {"name":"Verify OTP","request":{"method":"POST","header":[{"key":"Content-Type","value":"application/json"}],"url":"{{baseUrl}}/auth/otp/verify","body":{"mode":"raw","raw":"{\"identity\":\"01100000001\",\"code\":\"123456\"}"}}},
+    {"name":"Create consultation","request":{"method":"POST","header":[{"key":"Authorization","value":"Bearer {{accessToken}}"},{"key":"Content-Type","value":"application/json"}],"url":"{{baseUrl}}/consultations","body":{"mode":"raw","raw":"{\"specialty\":\"CIVIL\",\"title\":\"مراجعة عقد\",\"description\":\"أحتاج مراجعة العقد\"}"}}},
+    {"name":"My consultations","request":{"method":"GET","header":[{"key":"Authorization","value":"Bearer {{accessToken}}"}],"url":"{{baseUrl}}/consultations/mine"}}
+  ]
+}
