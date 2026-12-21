@@ -2,17 +2,19 @@ import * as DocumentPicker from "expo-document-picker";
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioPlayer, useAudioRecorder, useAudioRecorderState } from "expo-audio";
 import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, TextInput, View, type ScrollViewInstance } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, TextInput, View, type ScrollViewInstance } from "react-native";
 import { api, ApiError, connectChat, cursorFromNext, uploadFile } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { BackButton, ErrorNotice, Screen, StatusPill, Text, TopBar } from "@/components/ui";
 import { formatDateTime } from "@/format";
 import type { Consultation, Message } from "@/types/api";
 import { colors, radii, spacing } from "@/theme";
+import { openFileInApp } from "@/files/openInApp";
 
 export default function ChatScreen() {
-  const params = useLocalSearchParams<{ id: string }>();
+  const params = useLocalSearchParams<{ id: string; actingLawyerId?: string }>();
   const id = Array.isArray(params.id) ? params.id[0] : params.id;
+  const actingLawyerId = Array.isArray(params.actingLawyerId) ? params.actingLawyerId[0] : params.actingLawyerId;
   const [consultation, setConsultation] = useState<Consultation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [next, setNext] = useState<string | null>(null);
@@ -38,7 +40,7 @@ export default function ChatScreen() {
       setLoading(true);
       setError("");
       try {
-        const [caseData, page] = await Promise.all([api.consultations.detail(id), api.chat.messages(id)]);
+        const [caseData, page] = await Promise.all([api.consultations.detail(id, actingLawyerId), api.chat.messages(id, undefined, actingLawyerId)]);
         if (!active) return;
         setConsultation(caseData);
         setMessages([...page.results].reverse());
@@ -59,7 +61,7 @@ export default function ChatScreen() {
             setTyping(true);
             setTimeout(() => setTyping(false), 1800);
           }
-        });
+        }, actingLawyerId);
         socket.current = currentSocket;
       } catch (caught) {
         if (active) setError(caught instanceof ApiError ? caught.message : "تعذر فتح المحادثة.");
@@ -73,14 +75,14 @@ export default function ChatScreen() {
       currentSocket?.close();
       socket.current = null;
     };
-  }, [id]);
+  }, [id, actingLawyerId]);
 
   const send = async (content: { text?: string; attachmentId?: number }, fromUpload = false) => {
     if (!consultation || consultation.status !== "ACTIVE" || (sending && !fromUpload)) return;
     setSending(true);
     setError("");
     try {
-      const sent = await api.chat.send(id, content);
+      const sent = await api.chat.send(id, content, actingLawyerId);
       setMessages((existing) => existing.some((item) => item.id === sent.id) ? existing : [...existing, sent]);
       setDraft("");
       requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
@@ -123,7 +125,7 @@ export default function ChatScreen() {
     const cursor = cursorFromNext(next);
     if (!cursor) return;
     try {
-      const page = await api.chat.messages(id, cursor);
+      const page = await api.chat.messages(id, cursor, actingLawyerId);
       const older = [...page.results].reverse();
       setMessages((current) => [...older.filter((item) => !current.some((existing) => existing.id === item.id)), ...current]);
       setNext(page.next);
@@ -141,8 +143,8 @@ export default function ChatScreen() {
 
   const download = async (attachmentId: number) => {
     try {
-      const result = await api.uploads.download(attachmentId);
-      await Linking.openURL(result.downloadUrl);
+      const result = await api.uploads.download(attachmentId, actingLawyerId);
+      await openFileInApp(result.downloadUrl);
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : "تعذر فتح الملف.");
     }
@@ -179,7 +181,7 @@ export default function ChatScreen() {
 
   const playVoice = async (attachmentId: number) => {
     try {
-      const result = await api.uploads.download(attachmentId);
+      const result = await api.uploads.download(attachmentId, actingLawyerId);
       audioPlayer.replace(result.downloadUrl);
       audioPlayer.play();
     } catch (caught) {
@@ -191,7 +193,7 @@ export default function ChatScreen() {
     <Screen scroll={false} contentStyle={styles.screen}>
       <TopBar
         title={user?.role === "CLIENT" ? consultation?.lawyerName || "المحادثة القانونية" : consultation?.clientName || "المحادثة القانونية"}
-        subtitle={consultation ? `استشارة #${consultation.publicNumber}${consultation.lawyerVerified ? " · ✓ محامٍ موثّق" : ""}${consultation.lawyerRatingAvg != null ? ` · ★ ${Number(consultation.lawyerRatingAvg).toFixed(1)}` : ""}` : "رسائل مشفرة وخاصة"}
+        subtitle={consultation ? `استشارة #${consultation.publicNumber}${consultation.lawyerOfficeName ? ` · مكتب ${consultation.lawyerOfficeName}` : consultation.lawyerFreelance ? " · محامٍ حر" : ""}${consultation.lawyerVerified ? " · ✓ محامٍ موثّق" : ""}${consultation.lawyerRatingAvg != null ? ` · ★ ${Number(consultation.lawyerRatingAvg).toFixed(1)}` : ""}` : "رسائل مشفرة وخاصة"}
         trailing={<BackButton fallback={{ pathname: "/consultations/[id]", params: { id } }} />}
       />
       {consultation ? <View style={styles.chatStatus}><StatusPill status={consultation.status} /><Text size={12} color={socketState === "connected" ? colors.green : colors.muted}>{socketState === "connected" ? "متصل الآن" : "اتصال آمن"}</Text></View> : null}
@@ -221,7 +223,7 @@ export default function ChatScreen() {
           {!messages.length ? <Text color={colors.muted} style={{ textAlign: "center", marginVertical: 24 }}>ابدأ المحادثة برسالة ترحيب.</Text> : null}
           {typing ? <Text size={12} color={colors.muted}>الطرف الآخر يكتب…</Text> : null}
           {messages.map((message) => {
-            const mine = message.senderName === user?.name;
+            const mine = actingLawyerId ? message.senderName === consultation?.lawyerName : message.senderName === user?.name;
             return (
               <View key={message.id} style={[styles.messageRow, mine ? styles.myRow : styles.otherRow]}>
                 <View style={[styles.bubble, mine ? styles.myBubble : styles.otherBubble]}>

@@ -1,5 +1,6 @@
 import * as ImagePicker from "expo-image-picker";
 import { router } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 import { useAuth } from "@/auth/AuthProvider";
@@ -7,16 +8,18 @@ import { api, ApiError, uploadFile } from "@/api/client";
 import type { RegistrationInput, Specialty } from "@/types/api";
 import { Button, Card, ErrorNotice, Field, Screen, Text, TopBar } from "@/components/ui";
 import { colors, radii, spacing } from "@/theme";
+import { EgyptAddressFields } from "@/components/egypt-address-fields";
 
 type AccountType = RegistrationInput["accountType"];
-type UploadSlot = "identityFrontAttachmentId" | "identityBackAttachmentId" | "barCardAttachmentId" | "officeLicenseAttachmentId";
-type PhotoSource = "camera" | "library";
+type UploadSlot = "identityFrontAttachmentId" | "identityBackAttachmentId" | "selfieFrontAttachmentId" | "selfieLeftAttachmentId" | "selfieRightAttachmentId" | "barCardAttachmentId" | "officeLicenseAttachmentId";
 type FormState = {
   name: string;
   nationalId: string;
   address: string;
   specialties: Specialty[];
   barNumber: string;
+  practiceAddress: string;
+  yearsExperience: string;
   isFreelance: boolean;
   officeRegistrationNumber: string;
   legalName: string;
@@ -35,6 +38,7 @@ const specialtyLabels: Record<Specialty, string> = {
 };
 
 export default function RegisterScreen() {
+  const params = useLocalSearchParams<{ privacyAccepted?: string }>();
   const { user, updateUser } = useAuth();
   const [accountType, setAccountType] = useState<AccountType>("CLIENT");
   const [form, setForm] = useState<FormState>({
@@ -43,6 +47,8 @@ export default function RegisterScreen() {
     address: "",
     specialties: [],
     barNumber: "",
+    practiceAddress: "",
+    yearsExperience: "0",
     isFreelance: true,
     officeRegistrationNumber: "",
     legalName: "",
@@ -50,31 +56,30 @@ export default function RegisterScreen() {
     officePhone: user?.phone ?? "",
     officeAddress: "",
   });
+  const [governorate, setGovernorate] = useState(""); const [city, setCity] = useState("");
+  const [officeGovernorate, setOfficeGovernorate] = useState(""); const [officeCity, setOfficeCity] = useState("");
+  const [workSameAsHome, setWorkSameAsHome] = useState(true);
   const [documents, setDocuments] = useState<Partial<Record<UploadSlot, number>>>({});
   const [busySlot, setBusySlot] = useState<UploadSlot | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [acceptedPrivacy, setAcceptedPrivacy] = useState(false);
+  const [acceptedPrivacy, setAcceptedPrivacy] = useState(params.privacyAccepted === "true");
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((current) => ({ ...current, [key]: value }));
 
-  const uploadDocument = async (slot: UploadSlot, label: string, source: PhotoSource) => {
+  const uploadDocument = async (slot: UploadSlot, label: string) => {
     setError("");
     setNotice("");
     setBusySlot(slot);
     try {
-      if (source === "camera") {
-        const permission = await ImagePicker.requestCameraPermissionsAsync();
-        if (!permission.granted) {
-          setError("اسمح باستخدام الكاميرا لالتقاط صورة المستند.");
-          return;
-        }
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) {
+        setError("اسمح باستخدام الكاميرا لالتقاط صورة المستند.");
+        return;
       }
-      const result = source === "camera"
-        ? await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], allowsEditing: true, quality: 0.85 })
-        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], allowsEditing: true, quality: 0.85 });
+      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], allowsEditing: true, quality: 0.85 });
       if (result.canceled || !result.assets?.[0]) return;
       const asset = result.assets[0];
       const mimeType = asset.mimeType ?? "image/jpeg";
@@ -128,6 +133,13 @@ export default function RegisterScreen() {
   };
 
   const submit = async () => {
+    const requiredDocuments: UploadSlot[] = ["identityFrontAttachmentId", "identityBackAttachmentId", "selfieFrontAttachmentId", "selfieLeftAttachmentId", "selfieRightAttachmentId"];
+    if (accountType === "LAWYER") requiredDocuments.push("barCardAttachmentId");
+    if (accountType === "LAW_OFFICE") requiredDocuments.push("officeLicenseAttachmentId");
+    if (requiredDocuments.some((slot) => !documents[slot])) {
+      setError("أكمل صور وجهي البطاقة وصور الوجه الثلاثة قبل التسجيل، وأرفق مستند المهنة عند الحاجة.");
+      return;
+    }
     setSaving(true);
     setError("");
     setNotice("");
@@ -137,13 +149,18 @@ export default function RegisterScreen() {
         acceptedPrivacy,
         name: form.name.trim(),
         nationalId: form.nationalId.trim(),
-        address: form.address.trim(),
+        address: `${governorate}، ${city}، ${form.address.trim()}`,
         identityFrontAttachmentId: documents.identityFrontAttachmentId ?? 0,
-        ...(documents.identityBackAttachmentId ? { identityBackAttachmentId: documents.identityBackAttachmentId } : {}),
+        identityBackAttachmentId: documents.identityBackAttachmentId!,
+        selfieFrontAttachmentId: documents.selfieFrontAttachmentId!,
+        selfieLeftAttachmentId: documents.selfieLeftAttachmentId!,
+        selfieRightAttachmentId: documents.selfieRightAttachmentId!,
         ...(accountType === "LAWYER"
           ? {
               specialties: form.specialties,
               barNumber: form.barNumber.trim(),
+              yearsExperience: Number(form.yearsExperience),
+              practiceAddress: workSameAsHome ? `${governorate}، ${city}، ${form.address.trim()}` : `${officeGovernorate}، ${officeCity}، ${form.practiceAddress.trim()}`,
               barCardAttachmentId: documents.barCardAttachmentId,
               isFreelance: form.isFreelance,
               ...(!form.isFreelance ? { officeRegistrationNumber: form.officeRegistrationNumber.trim() } : {}),
@@ -154,7 +171,7 @@ export default function RegisterScreen() {
               legalName: form.legalName.trim(),
               registrationNumber: form.registrationNumber.trim(),
               officePhone: form.officePhone.trim(),
-              officeAddress: form.officeAddress.trim(),
+              officeAddress: `${officeGovernorate}، ${officeCity}، ${form.officeAddress.trim()}`,
               officeLicenseAttachmentId: documents.officeLicenseAttachmentId,
             }
           : {}),
@@ -197,15 +214,19 @@ export default function RegisterScreen() {
         <Text size={17} weight="bold">بيانات الهوية</Text>
         <Field label="الاسم كما يظهر في البطاقة" value={form.name} onChangeText={(v) => set("name", v)} />
         <Field label="الرقم القومي (14 رقمًا)" value={form.nationalId} onChangeText={(v) => set("nationalId", v)} keyboardType="number-pad" maxLength={14} />
-        <Field label="العنوان المسجل" value={form.address} onChangeText={(v) => set("address", v)} multiline />
-        <Button title="التقاط صورة وجه البطاقة" variant="outline" loading={busySlot === "identityFrontAttachmentId"} onPress={() => void uploadDocument("identityFrontAttachmentId", "وجه البطاقة", "camera")} />
-        <Button title="اختيار صورة وجه البطاقة" variant="outline" loading={busySlot === "identityFrontAttachmentId"} onPress={() => void uploadDocument("identityFrontAttachmentId", "وجه البطاقة", "library")} />
-        {accountType !== "LAW_OFFICE" ? (
+        <EgyptAddressFields governorate={governorate} city={city} details={form.address} onGovernorate={setGovernorate} onCity={setCity} onDetails={(v) => set("address", v)} />
+        <Field label="رقم الهاتف الموثق" value={user?.phone ?? ""} editable={false} />
+        <Button title="تصوير وجه البطاقة بالكاميرا" variant="outline" loading={busySlot === "identityFrontAttachmentId"} onPress={() => void uploadDocument("identityFrontAttachmentId", "وجه البطاقة")} />
+        {
           <>
-            <Button title="التقاط صورة ظهر البطاقة (اختياري)" variant="outline" loading={busySlot === "identityBackAttachmentId"} onPress={() => void uploadDocument("identityBackAttachmentId", "ظهر البطاقة", "camera")} />
-            <Button title="اختيار صورة ظهر البطاقة" variant="outline" loading={busySlot === "identityBackAttachmentId"} onPress={() => void uploadDocument("identityBackAttachmentId", "ظهر البطاقة", "library")} />
+            <Button title="تصوير ظهر البطاقة بالكاميرا" variant="outline" loading={busySlot === "identityBackAttachmentId"} onPress={() => void uploadDocument("identityBackAttachmentId", "ظهر البطاقة")} />
           </>
-        ) : null}
+        }
+        <Text size={14} weight="bold">صور التحقق الحي من الهوية</Text>
+        <Text size={12} color={colors.muted}>التقط صورًا واضحة للوجه من الأمام والجانب الأيمن والجانب الأيسر. هذه الصور خاصة بمراجعة الهوية.</Text>
+        <Button title="تصوير الوجه من الأمام" variant="outline" loading={busySlot === "selfieFrontAttachmentId"} onPress={() => void uploadDocument("selfieFrontAttachmentId", "صورة الوجه الأمامية")} />
+        <Button title="تصوير الجانب الأيمن" variant="outline" loading={busySlot === "selfieRightAttachmentId"} onPress={() => void uploadDocument("selfieRightAttachmentId", "صورة الجانب الأيمن")} />
+        <Button title="تصوير الجانب الأيسر" variant="outline" loading={busySlot === "selfieLeftAttachmentId"} onPress={() => void uploadDocument("selfieLeftAttachmentId", "صورة الجانب الأيسر")} />
         <Text size={12} color={colors.muted}>سيحاول النظام قراءة الاسم والعنوان والرقم القومي من الصورة. راجع البيانات بنفسك قبل الإرسال.</Text>
         <Pressable onPress={() => setAcceptedPrivacy((value) => !value)} style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.md }}>
           <Text size={20} color={acceptedPrivacy ? colors.green : colors.muted}>{acceptedPrivacy ? "☑" : "□"}</Text>
@@ -217,8 +238,8 @@ export default function RegisterScreen() {
         <Card>
           <Text size={17} weight="bold">بيانات المحامي</Text>
           <Field label="رقم كارنيه النقابة" value={form.barNumber} onChangeText={(v) => set("barNumber", v)} />
-          <Button title="التقاط صورة كارنيه النقابة" variant="outline" loading={busySlot === "barCardAttachmentId"} onPress={() => void uploadDocument("barCardAttachmentId", "كارنيه النقابة", "camera")} />
-          <Button title="اختيار صورة كارنيه النقابة" variant="outline" loading={busySlot === "barCardAttachmentId"} onPress={() => void uploadDocument("barCardAttachmentId", "كارنيه النقابة", "library")} />
+          <Field label="سنوات الخبرة القانونية" value={form.yearsExperience} onChangeText={(v) => set("yearsExperience", v.replace(/\D/g, ""))} keyboardType="number-pad" maxLength={2} />
+          <Button title="تصوير كارنيه النقابة بالكاميرا" variant="outline" loading={busySlot === "barCardAttachmentId"} onPress={() => void uploadDocument("barCardAttachmentId", "كارنيه النقابة")} />
           <Text weight="bold">التخصصات</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.xs, marginTop: spacing.xs }}>
             {(Object.keys(specialtyLabels) as Specialty[]).map((specialty) => (
@@ -232,6 +253,7 @@ export default function RegisterScreen() {
             <Button title="تابع لمكتب" variant={!form.isFreelance ? "primary" : "outline"} onPress={() => set("isFreelance", false)} />
           </View>
           {!form.isFreelance ? <Field label="رقم تسجيل المكتب" value={form.officeRegistrationNumber} onChangeText={(v) => set("officeRegistrationNumber", v)} /> : null}
+          {form.isFreelance ? <><Pressable onPress={() => setWorkSameAsHome(!workSameAsHome)} style={{ paddingVertical: 10 }}><Text color={colors.navy} weight="bold">{workSameAsHome ? "☑" : "□"} مقر العمل هو محل الإقامة</Text></Pressable>{!workSameAsHome ? <EgyptAddressFields governorate={officeGovernorate} city={officeCity} details={form.practiceAddress} onGovernorate={setOfficeGovernorate} onCity={setOfficeCity} onDetails={(v) => set("practiceAddress", v)} /> : null}</> : <Text size={12} color={colors.muted}>عنوان مقر العمل هو عنوان المكتب المسجل.</Text>}
           <Text size={12} color={colors.muted}>المحامي الحر ينتظر اعتماد الإدارة. والمحامي التابع لمكتب ينتظر تفعيل المكتب لحسابه.</Text>
         </Card>
       ) : null}
@@ -242,9 +264,8 @@ export default function RegisterScreen() {
           <Field label="الاسم الرسمي للمكتب" value={form.legalName} onChangeText={(v) => set("legalName", v)} />
           <Field label="رقم تسجيل المكتب" value={form.registrationNumber} onChangeText={(v) => set("registrationNumber", v)} />
           <Field label="هاتف المكتب" value={form.officePhone} onChangeText={(v) => set("officePhone", v)} keyboardType="phone-pad" maxLength={11} />
-          <Field label="عنوان المكتب" value={form.officeAddress} onChangeText={(v) => set("officeAddress", v)} multiline />
-          <Button title="التقاط صورة مستند تسجيل المكتب" variant="outline" loading={busySlot === "officeLicenseAttachmentId"} onPress={() => void uploadDocument("officeLicenseAttachmentId", "مستند المكتب", "camera")} />
-          <Button title="اختيار صورة مستند تسجيل المكتب" variant="outline" loading={busySlot === "officeLicenseAttachmentId"} onPress={() => void uploadDocument("officeLicenseAttachmentId", "مستند المكتب", "library")} />
+          <EgyptAddressFields governorate={officeGovernorate} city={officeCity} details={form.officeAddress} onGovernorate={setOfficeGovernorate} onCity={setOfficeCity} onDetails={(v) => set("officeAddress", v)} />
+          <Button title="تصوير مستند تسجيل المكتب بالكاميرا" variant="outline" loading={busySlot === "officeLicenseAttachmentId"} onPress={() => void uploadDocument("officeLicenseAttachmentId", "مستند المكتب")} />
           <Text size={12} color={colors.muted}>سيظل حساب المكتب بانتظار اعتماد الإدارة قبل تفعيل المحامين التابعين له.</Text>
         </Card>
       ) : null}

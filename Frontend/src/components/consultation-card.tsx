@@ -9,9 +9,11 @@ type CardConsultation = Consultation | LawyerFeedItem;
 export function ConsultationCard({
   consultation,
   onPress,
+  unreadCount = 0,
 }: {
   consultation: CardConsultation;
   onPress: () => void;
+  unreadCount?: number;
 }) {
   const details = consultation as Consultation;
   return (
@@ -20,9 +22,11 @@ export function ConsultationCard({
         <View style={styles.cardTop}>
           <View style={styles.numberTag}><Text size={12} weight="bold" color={colors.navy}>{consultationNumber(consultation.publicNumber)}</Text></View>
           <StatusPill status={consultation.status} />
+          {unreadCount > 0 ? <View style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 20, backgroundColor: colors.goldSoft }}><Text size={11} weight="bold" color={colors.navy}>{unreadCount > 9 ? "9+" : unreadCount} غير مقروءة</Text></View> : null}
         </View>
         <Text size={16} weight="bold" numberOfLines={1}>{consultation.title}</Text>
         <Text size={13} color={colors.muted}>{specialtyLabel(consultation.specialty)}</Text>
+        {details.lawyerName ? <Text size={12} color={colors.navy} weight="medium">{details.lawyerName}{details.lawyerOfficeName ? ` · مكتب ${details.lawyerOfficeName}` : details.lawyerFreelance ? " · محامٍ حر" : ""}</Text> : null}
         <Text size={13} color={colors.muted} numberOfLines={2}>{consultation.description}</Text>
         <View style={styles.footer}>
           <Text size={12} color={colors.muted}>{formatDate(consultation.createdAt)}</Text>

@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { AppState, Platform, View } from "react-native";
 import { api, clearSession, readStoredSession, saveSession } from "@/api/client";
 import type { AuthSession, User } from "@/types/api";
 
@@ -8,6 +9,7 @@ interface AuthContextValue {
   signIn: (session: AuthSession) => Promise<void>;
   updateUser: (user: User) => Promise<void>;
   signOut: () => Promise<void>;
+  notifyActivity: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -15,6 +17,15 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: React.PropsWithChildren) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastActivityAt = useRef(Date.now());
+  const signOutRef = useRef<() => Promise<void>>(async () => {});
+
+  const notifyActivity = useCallback(() => {
+    lastActivityAt.current = Date.now();
+    if (idleTimer.current) clearTimeout(idleTimer.current);
+    idleTimer.current = setTimeout(() => { void signOutRef.current(); }, 5 * 60 * 1000);
+  }, []);
 
   useEffect(() => {
     readStoredSession()
@@ -54,8 +65,33 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     }
   }, []);
 
-  const value = useMemo(() => ({ user, loading, signIn, updateUser, signOut }), [user, loading, signIn, updateUser, signOut]);
+  useEffect(() => { signOutRef.current = signOut; }, [signOut]);
+  useEffect(() => {
+    notifyActivity();
+    const appState = AppState.addEventListener("change", (state) => {
+      if (state === "active") {
+        if (Date.now() - lastActivityAt.current >= 5 * 60 * 1000) void signOutRef.current();
+        else notifyActivity();
+      }
+    });
+    if (Platform.OS !== "web" || typeof document === "undefined") return () => { appState.remove(); if (idleTimer.current) clearTimeout(idleTimer.current); };
+    const activity = () => notifyActivity();
+    const events = ["pointerdown", "keydown", "touchstart", "scroll"];
+    events.forEach((event) => document.addEventListener(event, activity, { passive: true }));
+    return () => {
+      appState.remove();
+      events.forEach((event) => document.removeEventListener(event, activity));
+      if (idleTimer.current) clearTimeout(idleTimer.current);
+    };
+  }, [notifyActivity]);
+
+  const value = useMemo(() => ({ user, loading, signIn, updateUser, signOut, notifyActivity }), [user, loading, signIn, updateUser, signOut, notifyActivity]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function IdleActivityCapture({ children }: React.PropsWithChildren) {
+  const { notifyActivity } = useAuth();
+  return <View style={{ flex: 1 }} onTouchStartCapture={notifyActivity}>{children}</View>;
 }
 
 export function useAuth(): AuthContextValue {

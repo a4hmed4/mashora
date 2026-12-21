@@ -7,15 +7,28 @@ from django.views.decorators.http import require_GET
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from rest_framework.permissions import AllowAny
 
-from accounts.views import LogoutView, MeView, OTPRequestView, OTPVerifyView, RefreshView
+from accounts.views import EmailOTPRequestView, EmailOTPVerifyView, LogoutView, MeView, OTPRequestView, OTPVerifyView, PhoneOTPRequestView, PhoneOTPVerifyView, RefreshView
 from accounts.registration_views import (
     AccountRegistrationView,
     LawOfficeActivateLawyerView,
     LawOfficeLawyersView,
     RegistrationOCRView,
+    VerificationSubmissionView,
 )
 from adminapi.views import (
+    AdminSystemHealth,
+    AdminLawOfficeReport,
+    AdminRequestVerificationResubmission,
     AdminConsultations,
+    AdminAnalytics,
+    AdminAuditLog,
+    AdminUserDetail,
+    PlatformWithdrawalAction,
+    AdminFinance,
+    AdminReport,
+    AdminFinanceAction,
+    AdminVerifications,
+    AdminUsers,
     LawOfficeApproval,
     LawOffices,
     LawyerActivate,
@@ -24,7 +37,7 @@ from adminapi.views import (
     Stats,
     Transactions,
 )
-from chat.views import MessageEndpoint
+from chat.views import MessageEndpoint, UnreadConversations
 from consultations.views import (
     AcceptView,
     CancelView,
@@ -38,8 +51,24 @@ from consultations.views import (
 )
 from core.exceptions import bad_request, forbidden, not_found, server_error
 from notifications.views import Device, Notifications
-from lawyers.views import LawyerEarningsView, LawyerProfileConsultations, LawyerProfileView, LawyerWithdrawalListCreateView
-from payments.views import MockPay, PaymentStatus, StartPayment, Webhook
+from lawyers.views import (
+    LawyerEarningsView,
+    LawyerProfileConsultations,
+    LawyerProfileView,
+    LawyerWithdrawalListCreateView,
+    LawOfficeDashboard,
+    OfficeEarningsView,
+    OfficeLawyerFeed,
+    OfficeLawyerConsultations,
+    OfficeLawyerAccept,
+    OfficeLawyerComplete,
+    OfficeWithdrawalListCreateView,
+    LawyerServiceManagement,
+    LawyerServiceManagementDetail,
+    PublicLawyerServiceDetail,
+    PublicLawyerServices,
+)
+from payments.views import ClientPayments, MockPay, PaymentStatus, StartPayment, Webhook
 from uploads.views import ConfirmUpload, DownloadView, PresignView
 
 
@@ -72,22 +101,40 @@ urlpatterns = [
     path("api/v1/auth/refresh", RefreshView.as_view()),
     path("api/v1/auth/logout", LogoutView.as_view()),
     path("api/v1/me", MeView.as_view()),
+    path("api/v1/me/verification", VerificationSubmissionView.as_view()),
+    path("api/v1/me/email/otp/request", EmailOTPRequestView.as_view()),
+    path("api/v1/me/email/otp/verify", EmailOTPVerifyView.as_view()),
+    path("api/v1/me/phone/otp/request", PhoneOTPRequestView.as_view()),
+    path("api/v1/me/phone/otp/verify", PhoneOTPVerifyView.as_view()),
     path("api/v1/consultations", CreateView.as_view()),
     path("api/v1/consultations/mine", MineView.as_view()),
     path("api/v1/consultations/<uuid:pk>", DetailView.as_view()),
     path("api/v1/consultations/<uuid:pk>/cancel", CancelView.as_view()),
     path("api/v1/consultations/<uuid:pk>/payments", StartPayment.as_view()),
     path("api/v1/consultations/<uuid:pk>/payment-status", PaymentStatus.as_view()),
+    path("api/v1/payments/mine", ClientPayments.as_view()),
     path("api/v1/consultations/<uuid:pk>/rating", RatingView.as_view()),
     path("api/v1/consultations/<uuid:pk>/messages", MessageEndpoint.as_view()),
+    path("api/v1/chat/unread", UnreadConversations.as_view()),
     path("api/v1/lawyer/feed", LawyerFeed.as_view()),
     path("api/v1/lawyer/profile", LawyerProfileView.as_view()),
     path("api/v1/lawyer/profile/consultations", LawyerProfileConsultations.as_view()),
     path("api/v1/lawyer/earnings", LawyerEarningsView.as_view()),
     path("api/v1/lawyer/withdrawals", LawyerWithdrawalListCreateView.as_view()),
+    path("api/v1/lawyer/services", LawyerServiceManagement.as_view()),
+    path("api/v1/lawyer/services/<int:pk>", LawyerServiceManagementDetail.as_view()),
+    path("api/v1/services", PublicLawyerServices.as_view()),
+    path("api/v1/services/<int:pk>", PublicLawyerServiceDetail.as_view()),
     path("api/v1/lawyer/consultations/mine", LawyerMine.as_view()),
     path("api/v1/lawyer/consultations/<uuid:pk>/accept", AcceptView.as_view()),
     path("api/v1/law-office/lawyers", LawOfficeLawyersView.as_view()),
+    path("api/v1/law-office/lawyers/<uuid:lawyer_id>/feed", OfficeLawyerFeed.as_view()),
+    path("api/v1/law-office/lawyers/<uuid:lawyer_id>/consultations", OfficeLawyerConsultations.as_view()),
+    path("api/v1/law-office/lawyers/<uuid:lawyer_id>/consultations/<uuid:pk>/accept", OfficeLawyerAccept.as_view()),
+    path("api/v1/law-office/lawyers/<uuid:lawyer_id>/consultations/<uuid:pk>/complete", OfficeLawyerComplete.as_view()),
+    path("api/v1/law-office/dashboard", LawOfficeDashboard.as_view()),
+    path("api/v1/law-office/earnings", OfficeEarningsView.as_view()),
+    path("api/v1/law-office/withdrawals", OfficeWithdrawalListCreateView.as_view()),
     path(
         "api/v1/law-office/lawyers/<uuid:pk>/activate",
         LawOfficeActivateLawyerView.as_view(),
@@ -99,9 +146,23 @@ urlpatterns = [
     path("api/v1/webhooks/payments", Webhook.as_view()),
     path("api/v1/dev/mock-pay/<str:ref>", MockPay.as_view()),
     path("api/v1/admin/stats", Stats.as_view()),
+    path("api/v1/admin/system-health", AdminSystemHealth.as_view()),
+    path("api/v1/admin/users", AdminUsers.as_view()),
+    path("api/v1/admin/users/<uuid:user_id>", AdminUserDetail.as_view()),
+    path("api/v1/admin/finance", AdminFinance.as_view()),
+    path("api/v1/admin/platform-withdrawals", AdminFinance.as_view()),
+    path("api/v1/admin/platform-withdrawals/<int:pk>/<str:action>", PlatformWithdrawalAction.as_view()),
+    path("api/v1/admin/report", AdminReport.as_view()),
+    path("api/v1/admin/analytics", AdminAnalytics.as_view()),
+    path("api/v1/admin/audit-log", AdminAuditLog.as_view()),
+    path("api/v1/admin/finance/<str:kind>/<int:pk>/<str:action>", AdminFinanceAction.as_view()),
+    path("api/v1/admin/verifications", AdminVerifications.as_view()),
+    path("api/v1/admin/verifications/<uuid:user_id>/verify", AdminVerifications.as_view()),
+    path("api/v1/admin/verifications/<uuid:user_id>/request-resubmission", AdminRequestVerificationResubmission.as_view()),
     path("api/v1/admin/lawyers", Lawyers.as_view()),
     path("api/v1/admin/lawyers/<uuid:pk>", LawyerActivate.as_view()),
     path("api/v1/admin/law-offices", LawOffices.as_view()),
+    path("api/v1/admin/law-offices/<uuid:office_id>/report", AdminLawOfficeReport.as_view()),
     path("api/v1/admin/law-offices/<uuid:pk>", LawOfficeApproval.as_view()),
     path("api/v1/admin/consultations", AdminConsultations.as_view()),
     path("api/v1/admin/transactions", Transactions.as_view()),

@@ -24,7 +24,7 @@ export default function VerifyScreen() {
     try {
       const session = await api.auth.verifyOtp(identity, normalizedCode);
       await signIn(session);
-      router.replace(params.flow === "register" ? "/auth/register" : "/(tabs)");
+      router.replace(params.flow === "register" ? { pathname: "/auth/register", params: { privacyAccepted: "true" } } : "/(tabs)");
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : "تعذر التحقق من الرمز.");
     } finally {

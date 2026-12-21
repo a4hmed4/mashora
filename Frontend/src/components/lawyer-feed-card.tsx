@@ -1,17 +1,22 @@
 import { useState } from "react";
-import { Linking, Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { api, ApiError } from "@/api/client";
 import type { LawyerFeedItem } from "@/types/api";
 import { consultationNumber, formatDate } from "@/format";
 import { colors, radii, spacing } from "@/theme";
 import { Button, Card, ErrorNotice, Field, specialtyLabel, StatusPill, Text } from "@/components/ui";
+import { openFileInApp } from "@/files/openInApp";
+import { useAuth } from "@/auth/AuthProvider";
+import { router } from "expo-router";
 
 export function LawyerFeedCard({ item, onAccepted }: { item: LawyerFeedItem; onAccepted: () => void }) {
+  const { user } = useAuth();
   const [price, setPrice] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
   const accept = async () => {
+    if (!user?.isVerified) { router.push("/account/verification"); return; }
     const normalized = price.replace(/[٠-٩]/g, (digit) => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit))).replace(/[^\d]/g, "");
     const amount = Number(normalized);
     if (!Number.isInteger(amount) || amount < 100 || amount > 5000) {
@@ -46,7 +51,7 @@ export function LawyerFeedCard({ item, onAccepted }: { item: LawyerFeedItem; onA
             <Pressable key={attachmentId} onPress={async () => {
               try {
                 const result = await api.uploads.download(attachmentId);
-                await Linking.openURL(result.downloadUrl);
+                await openFileInApp(result.downloadUrl);
               } catch (caught) {
                 setError(caught instanceof ApiError ? caught.message : "تعذر تنزيل المرفق.");
               }

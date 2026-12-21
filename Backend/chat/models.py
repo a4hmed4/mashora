@@ -28,3 +28,16 @@ class Message(models.Model):
 
     def __str__(self):
         return f"Message in consultation {self.consultation_id}"
+
+
+class ConversationReadState(models.Model):
+    consultation = models.ForeignKey(
+        "consultations.Consultation", on_delete=models.CASCADE, related_name="read_states"
+    )
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    read_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("consultation", "user"), name="one_conversation_read_state_per_user")
+        ]

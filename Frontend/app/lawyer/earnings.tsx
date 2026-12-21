@@ -6,6 +6,7 @@ import { BackButton, Button, Card, ErrorNotice, Field, Screen, Text, TopBar } fr
 import { formatDateTime, formatEGP } from "@/format";
 import type { LawyerFinanceSummary } from "@/types/api";
 import { colors, spacing } from "@/theme";
+import { buildReportHtml, dateText, exportReportPdf, moneyText, reportTimestamp, statusText } from "@/reports/pdf";
 
 const withdrawalStatus = {
   PENDING: "بانتظار موافقة المدير العام",
@@ -23,6 +24,7 @@ export default function LawyerEarningsScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [exporting, setExporting] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -35,6 +37,31 @@ export default function LawyerEarningsScreen() {
     }
   }, []);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
+
+  const exportReport = async () => {
+    setExporting(true); setError("");
+    try {
+      const report = await api.lawyer.earnings(true);
+      const html = buildReportHtml({
+        title: "تقرير الأرباح والسحوبات للمحامي",
+        subtitle: "كشف شامل بالأرباح والعمولات والأرصدة وطلبات السحب المسجلة على الحساب.",
+        generatedAt: reportTimestamp(),
+        sections: [{ title: "ملخص الحساب المالي", rows: [
+          ["إجمالي قيمة الاستشارات المدفوعة", moneyText(report.grossEarnings)], ["عمولة المنصة", moneyText(report.platformCommission)],
+          ["حصة المكتب", moneyText(report.officeShareTotal)], ["صافي الأرباح الكلي", moneyText(report.totalBalance)],
+          ["الرصيد المعلق بانتظار الاعتماد", moneyText(report.pendingBalance)], ["الأرباح المعتمدة", moneyText(report.availableBalance)],
+          ["المتاح للسحب", moneyText(report.withdrawableBalance)], ["إجمالي ما تم تحويله", moneyText(report.withdrawnTotal)],
+          ["نسبة المنصة", `${report.commissionPercent}%`], ["نسبة المكتب", `${report.officePercent}%`],
+        ] }],
+        tables: [
+          { title: "تفاصيل الأرباح", columns: ["الاستشارة", "الإجمالي", "المنصة", "المكتب", "صافي المحامي", "الحالة", "التاريخ"], rows: report.earnings.map((item) => [`#${item.consultationNumber} · ${item.consultationTitle}`, moneyText(item.grossAmount), moneyText(item.commissionAmount), moneyText(item.officeAmount), moneyText(item.netAmount), statusText(item.status), dateText(item.createdAt)]) },
+          { title: "طلبات السحب والتحويلات", columns: ["المبلغ", "الوسيلة", "الحالة", "تاريخ الطلب", "تاريخ التحويل", "ملاحظة الإدارة"], rows: report.withdrawals.map((item) => [moneyText(item.amount), item.method === "BANK" ? "تحويل بنكي" : "محفظة إلكترونية", statusText(item.status), dateText(item.createdAt), item.paidAt ? dateText(item.paidAt) : "—", item.adminNote || "—"]) },
+        ],
+      });
+      await exportReportPdf(html, "تقرير أرباح المحامي");
+    } catch (caught) { setError(caught instanceof ApiError ? caught.message : "تعذر إنشاء تقرير PDF."); }
+    finally { setExporting(false); }
+  };
 
   const submit = async () => {
     if (!summary) return;
@@ -68,12 +95,13 @@ export default function LawyerEarningsScreen() {
       <TopBar title="الأرباح والسحب" subtitle="توزيع الأرباح وطلبات التحويل" trailing={<BackButton fallback="/(tabs)/profile" />} />
       {error ? <ErrorNotice message={error} /> : null}
       {notice ? <Card><Text color={colors.green} weight="bold">{notice}</Text></Card> : null}
+      <Button title="طباعة تقرير الأرباح والسحب PDF" variant="outline" loading={exporting} disabled={!summary} onPress={() => void exportReport()} />
       {loading ? <Text color={colors.muted}>جارٍ تحميل الرصيد…</Text> : null}
       {summary ? (
         <>
           <View style={{ gap: spacing.sm }}>
             <Money label="إجمالي قيمة الاستشارات المدفوعة" amount={summary.grossEarnings} />
-            <Money label={`حصة المنصة (${summary.commissionPercent}%)`} amount={summary.platformCommission} />
+            {summary.officeShareTotal > 0 ? <Money label="إجمالي حصة المكتب من استشاراتك" amount={summary.officeShareTotal} /> : null}
             <Money label="صافي أرباحك الكلي" amount={summary.totalBalance} />
             <Money label="رصيد معلق بانتظار اعتماد الإدارة" amount={summary.pendingBalance} accent={colors.orange} />
             <Money label="أرباح معتمدة" amount={summary.availableBalance} accent={colors.green} />
@@ -107,7 +135,7 @@ export default function LawyerEarningsScreen() {
             {summary.earnings.length ? summary.earnings.map((item) => (
               <View key={item.id} style={{ paddingVertical: spacing.xs, borderBottomWidth: 1, borderBottomColor: colors.border }}>
                 <Text weight="bold">#{item.consultationNumber} · {item.consultationTitle}</Text>
-                <Text size={12} color={colors.muted}>الإجمالي {formatEGP(item.grossAmount)} · حصة المنصة {formatEGP(item.commissionAmount)}</Text>
+                <Text size={12} color={colors.muted}>مستحق المحامي {formatEGP(item.netAmount)}</Text>
                 <Text size={12} color={item.status === "AVAILABLE" ? colors.green : colors.orange} weight="bold">صافي {formatEGP(item.netAmount)} · {item.status === "AVAILABLE" ? "معتمد" : item.status === "PENDING" ? "معلق" : "ملغي"}</Text>
               </View>
             )) : <Text color={colors.muted}>ستظهر الأرباح بعد تأكيد دفع الاستشارات.</Text>}

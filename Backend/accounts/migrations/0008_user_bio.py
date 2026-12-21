@@ -1,0 +1,6 @@
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+    dependencies = [("accounts", "0007_identityprofile_verification_issues")]
+    operations = [migrations.AddField(model_name="user", name="bio", field=models.TextField(blank=True, max_length=3000))]

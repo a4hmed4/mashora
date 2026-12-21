@@ -52,6 +52,11 @@ class User(AbstractBaseUser, PermissionsMixin):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     role = models.CharField(max_length=10, choices=Role.choices, default=Role.CLIENT, db_index=True)
     name = EncryptedTextField(max_length=160, blank=True)
+    bio = models.TextField(blank=True, max_length=3000)
+    profile_image = models.ForeignKey(
+        "consultations.Attachment", null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="user_profile_images",
+    )
     phone = models.CharField(max_length=13, unique=True, null=True, blank=True)
     email = models.EmailField(unique=True, null=True, blank=True)
     is_active = models.BooleanField(default=True)
@@ -59,6 +64,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     date_joined = models.DateTimeField(auto_now_add=True)
     phone_verified_at = models.DateTimeField(null=True, blank=True)
     email_verified_at = models.DateTimeField(null=True, blank=True)
+    active_session_id = models.UUIDField(null=True, blank=True, db_index=True)
     objects = UserManager()
     USERNAME_FIELD = "phone"
     REQUIRED_FIELDS = []
@@ -86,6 +92,9 @@ class IdentityProfile(models.Model):
         on_delete=models.PROTECT,
         related_name="identity_back_for",
     )
+    selfie_front = models.ForeignKey("consultations.Attachment", null=True, blank=True, on_delete=models.PROTECT, related_name="identity_selfie_front_for")
+    selfie_left = models.ForeignKey("consultations.Attachment", null=True, blank=True, on_delete=models.PROTECT, related_name="identity_selfie_left_for")
+    selfie_right = models.ForeignKey("consultations.Attachment", null=True, blank=True, on_delete=models.PROTECT, related_name="identity_selfie_right_for")
     consented_at = models.DateTimeField(default=timezone.now)
     verified_at = models.DateTimeField(null=True, blank=True)
     verified_by = models.ForeignKey(
@@ -95,6 +104,7 @@ class IdentityProfile(models.Model):
         on_delete=models.SET_NULL,
         related_name="verified_identity_profiles",
     )
+    verification_issues = models.JSONField(default=dict, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
@@ -123,6 +133,7 @@ class RefreshTokenRecord(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     token_hash = models.CharField(max_length=64, unique=True)
     family = models.UUIDField(db_index=True)
+    session_id = models.UUIDField(null=True, blank=True, db_index=True)
     expires_at = models.DateTimeField(db_index=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

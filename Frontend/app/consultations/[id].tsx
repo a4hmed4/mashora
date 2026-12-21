@@ -1,12 +1,13 @@
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Image, Linking, Pressable, StyleSheet, View } from "react-native";
+import { Alert, Image, Platform, Pressable, StyleSheet, View } from "react-native";
 import { useAuth } from "@/auth/AuthProvider";
 import { API_BASE_URL, api, ApiError } from "@/api/client";
 import { BackButton, Button, Card, ErrorNotice, Field, Screen, specialtyLabel, StatusPill, Text, TopBar } from "@/components/ui";
 import { consultationNumber, formatDate, formatDateTime, formatEGP } from "@/format";
 import type { Consultation, PaymentMethod, PaymentState } from "@/types/api";
 import { colors, radii, spacing } from "@/theme";
+import { openFileInApp } from "@/files/openInApp";
 
 const methods: { value: PaymentMethod; label: string; hint: string }[] = [
   { value: "CARD", label: "بطاقة بنكية", hint: "دفع إلكتروني آمن" },
@@ -88,6 +89,7 @@ export default function ConsultationDetailScreen() {
   }, [consultation?.status, id, load, paymentStatus]);
 
   const run = async (action: () => Promise<unknown>, message: string) => {
+    if (!user?.isVerified) { router.push("/account/verification"); return; }
     setBusy(true);
     setError("");
     setNotice("");
@@ -112,6 +114,7 @@ export default function ConsultationDetailScreen() {
   };
 
   const startPayment = async () => {
+    if (!user?.isVerified) { router.push("/account/verification"); return; }
     setBusy(true);
     setError("");
     setNotice("");
@@ -127,7 +130,7 @@ export default function ConsultationDetailScreen() {
           const url = result.checkoutUrl.startsWith("http")
             ? result.checkoutUrl
             : `${API_BASE_URL.replace(/\/api\/v1$/, "")}${result.checkoutUrl}`;
-          await Linking.openURL(url);
+          await openFileInApp(url);
           setNotice("تم فتح بوابة الدفع الآمنة. عد إلى هنا بعد إتمام الدفع.");
         }
       }
@@ -161,6 +164,38 @@ export default function ConsultationDetailScreen() {
     { text: "إلغاء الطلب", style: "destructive", onPress: () => void run(() => api.consultations.cancel(id), "تم إلغاء الاستشارة.") },
   ]);
 
+  const deleteConfirmed = () => {
+    if (!user?.isVerified) { router.push("/account/verification"); return; }
+    setBusy(true);
+    setError("");
+    void api.consultations.delete(id)
+      .then(() => router.replace("/(tabs)/consultations"))
+      .catch((caught: unknown) => setError(caught instanceof ApiError ? caught.message : "تعذر حذف الاستشارة."))
+      .finally(() => setBusy(false));
+  };
+
+  const permanentlyDelete = () => {
+    const confirmation = isLawyer
+      ? "ستختفي الاستشارة من قائمتك فقط، وستظل ظاهرة للعميل بكل رسائلها وبياناتها."
+      : "سيتم حذف الاستشارة ورسائلها ومرفقاتها وسجلاتها نهائيًا من قاعدة البيانات، ولن يستطيع المحامي الوصول إليها. لا يمكن التراجع عن هذا الإجراء.";
+    if (Platform.OS === "web") {
+      if (typeof window !== "undefined" && window.confirm(confirmation)) deleteConfirmed();
+      return;
+    }
+    Alert.alert(
+    isLawyer ? "إخفاء الاستشارة من قائمتك" : "حذف الاستشارة نهائيًا",
+    confirmation,
+    [
+      { text: "رجوع", style: "cancel" },
+      {
+        text: isLawyer ? "إخفاء من قائمتي" : "حذف نهائيًا",
+        style: "destructive",
+        onPress: deleteConfirmed,
+      },
+    ],
+    );
+  };
+
   const submitRating = () => run(
     () => api.consultations.rate(
       id,
@@ -172,6 +207,13 @@ export default function ConsultationDetailScreen() {
     "شكراً لك، تم تسجيل تقييمك للمحامي والمكتب.",
   );
   const isLawyer = user?.role === "LAWYER";
+  const canDelete = user?.role === "CLIENT" || (isLawyer && Boolean(consultation?.lawyerName));
+  const lawyerIdentity = consultation?.lawyerName
+    ? [
+        `${consultation.lawyerName}${consultation.lawyerVerified ? " · ✓ موثّق" : ""}`,
+        consultation.lawyerOfficeName ? `مكتب ${consultation.lawyerOfficeName}` : consultation.lawyerFreelance ? "محامٍ حر" : "",
+      ].filter(Boolean).join(" · ")
+    : "بانتظار قبول محامٍ";
   if (!consultation) {
     return (
       <Screen>
@@ -208,7 +250,7 @@ export default function ConsultationDetailScreen() {
       <Card>
         <Text size={16} weight="bold">تفاصيل العرض</Text>
         {lawyerPhotoUrl ? <Image source={{ uri: lawyerPhotoUrl }} style={styles.lawyerPhoto} /> : null}
-        <InfoRow label="المحامي" value={`${consultation.lawyerName || "بانتظار قبول محامٍ"}${consultation.lawyerVerified ? " · ✓ موثّق" : ""}`} />
+        <InfoRow label="المحامي" value={lawyerIdentity} />
         {consultation.lawyerRatingAvg != null ? <InfoRow label="تقييم المحامي" value={`★ ${Number(consultation.lawyerRatingAvg).toFixed(1)} / 5`} /> : null}
         <InfoRow label="الأتعاب" value={formatEGP(consultation.price)} />
         <InfoRow label="آخر موعد للدفع" value={formatDateTime(consultation.paymentDeadline)} />
@@ -289,6 +331,7 @@ export default function ConsultationDetailScreen() {
       {!isLawyer && ["AVAILABLE", "AWAITING_PAYMENT"].includes(consultation.status) ? (
         <Button title="إلغاء الطلب" variant="outline" onPress={cancel} />
       ) : null}
+      {canDelete ? <Button title={isLawyer ? "إزالة من قائمتي" : "حذف الاستشارة نهائيًا"} variant="outline" loading={busy} onPress={permanentlyDelete} /> : null}
     </Screen>
   );
 }
@@ -296,7 +339,7 @@ export default function ConsultationDetailScreen() {
 async function openAttachment(id: number) {
   try {
     const result = await api.uploads.download(id);
-    await Linking.openURL(result.downloadUrl);
+    await openFileInApp(result.downloadUrl);
   } catch {
     Alert.alert("تعذر فتح الملف", "لا يمكن تنزيل هذا المرفق من الحساب الحالي.");
   }

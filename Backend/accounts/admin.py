@@ -117,10 +117,10 @@ class UserAdmin(admin.ModelAdmin):
 
 @admin.register(IdentityProfile)
 class IdentityProfileAdmin(admin.ModelAdmin):
-    list_display = ("user", "national_id", "address", "verified_at", "verified_by", "id_front", "id_back", "consented_at")
+    list_display = ("user", "national_id", "address", "verified_at", "verified_by", "id_front", "id_back", "selfie_front", "selfie_left", "selfie_right", "consented_at")
     search_fields = ("user__phone", "user__email", "national_id_hash", "user__id")
     readonly_fields = ("updated_at", "verified_at", "verified_by")
-    autocomplete_fields = ("user", "id_front", "id_back")
+    autocomplete_fields = ("user", "id_front", "id_back", "selfie_front", "selfie_left", "selfie_right")
     actions = ("verify_identities",)
 
     def get_actions(self, request):
@@ -131,7 +131,15 @@ class IdentityProfileAdmin(admin.ModelAdmin):
 
     @admin.action(description="اعتماد التحقق من الهويات الشخصية المحددة")
     def verify_identities(self, request, queryset):
-        count = queryset.update(verified_at=timezone.now(), verified_by=request.user)
+        count = 0
+        for identity in queryset.select_related("user", "id_front", "id_back", "selfie_front", "selfie_left", "selfie_right"):
+            attachments = (identity.id_front, identity.id_back, identity.selfie_front, identity.selfie_left, identity.selfie_right)
+            if not identity.user.phone_verified_at or any(not item or not item.verified_at for item in attachments):
+                continue
+            identity.verified_at = timezone.now()
+            identity.verified_by = request.user
+            identity.save(update_fields=("verified_at", "verified_by", "updated_at"))
+            count += 1
         self.message_user(request, f"تم اعتماد {count} هوية.", level="success")
 
 

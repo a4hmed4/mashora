@@ -11,12 +11,12 @@ class PresignSerializer(serializers.Serializer):
 
     def validate(self, d):
         allowed = {
-            "PDF": {"application/pdf"},
-            "IMAGE": {"image/jpeg", "image/png"},
-            "VOICE": {"audio/mp4", "audio/aac", "audio/webm", "audio/x-m4a"},
+            "PDF": d["mime_type"] == "application/pdf",
+            "IMAGE": d["mime_type"].startswith("image/"),
+            "VOICE": d["mime_type"] in {"audio/mp4", "audio/aac", "audio/webm", "audio/x-m4a"},
         }
         limit = 5 * 1024 * 1024 if d["kind"] == "VOICE" else 10 * 1024 * 1024
-        if d["mime_type"] not in allowed[d["kind"]] or d["size_bytes"] > limit:
+        if not allowed[d["kind"]] or d["size_bytes"] > limit:
             raise serializers.ValidationError("نوع الملف أو حجمه غير مسموح")
         return d
 

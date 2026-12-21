@@ -14,7 +14,7 @@ from rest_framework.views import APIView
 
 from consultations.models import Attachment
 from core.models import AuditLog
-from core.permissions import IsClientOrLawyer, can_access_consultation
+from core.permissions import IsClientLawyerOrOffice, can_access_consultation
 
 from .serializers import (
     ConfirmUploadResponseSerializer,
@@ -60,7 +60,7 @@ def ensure_bucket(client):
 
 
 class PresignView(APIView):
-    permission_classes = [IsClientOrLawyer]
+    permission_classes = [IsClientLawyerOrOffice]
 
     @extend_schema(request=PresignSerializer, responses={201: PresignResponseSerializer})
     def post(self, request):
@@ -83,7 +83,6 @@ class PresignView(APIView):
             Params={
                 "Bucket": settings.AWS_STORAGE_BUCKET_NAME,
                 "Key": key,
-                "ContentType": d["mime_type"],
             },
             ExpiresIn=300,
         )
@@ -93,11 +92,13 @@ class PresignView(APIView):
 
 
 class ConfirmUpload(APIView):
-    permission_classes = [IsClientOrLawyer]
+    permission_classes = [IsClientLawyerOrOffice]
 
     @extend_schema(request=None, responses={200: ConfirmUploadResponseSerializer})
     def post(self, request, pk):
         a = get_object_or_404(Attachment, pk=pk, uploader=request.user)
+        meta = s3().head_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=a.storage_key)
+        actual_size = int(meta.get("ContentLength", 0))
         response = s3().get_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=a.storage_key)
         data = response["Body"].read(10 * 1024 * 1024 + 1)
         size_limit = 5 * 1024 * 1024 if a.kind == "VOICE" else 10 * 1024 * 1024
@@ -108,6 +109,16 @@ class ConfirmUpload(APIView):
             real = "image/jpeg"
         elif data.startswith(b"\x89PNG\r\n\x1a\n"):
             real = "image/png"
+        elif data.startswith(b"GIF87a") or data.startswith(b"GIF89a"):
+            real = "image/gif"
+        elif data.startswith(b"BM"):
+            real = "image/bmp"
+        elif len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            real = "image/webp"
+        elif data.startswith((b"II*\x00", b"MM\x00*")):
+            real = "image/tiff"
+        elif len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12] in {b"heic", b"heix", b"hevc", b"mif1", b"msf1"}:
+            real = "image/heic"
         elif len(data) >= 8 and data[4:8] == b"ftyp":
             real = "audio/mp4"
         elif data.startswith(b"\x1a\x45\xdf\xa3"):
@@ -120,21 +131,25 @@ class ConfirmUpload(APIView):
         ):
             real = "audio/aac"
         if (
-            real not in {a.mime_type, "audio/mp4" if a.mime_type == "audio/x-m4a" else a.mime_type}
-            or len(data) != a.size_bytes
-            or len(data) > size_limit
+            real not in {a.mime_type, "audio/mp4" if a.mime_type == "audio/x-m4a" else a.mime_type, "image/jpeg" if a.mime_type == "image/jpg" else a.mime_type}
+            or actual_size <= 0
+            or actual_size > size_limit
+            or len(data) != actual_size
         ):
             s3().delete_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=a.storage_key)
+            reason = "نوع الصورة الفعلي لا يطابق نوع الملف" if real not in {a.mime_type, "audio/mp4" if a.mime_type == "audio/x-m4a" else a.mime_type, "image/jpeg" if a.mime_type == "image/jpg" else a.mime_type} else "حجم الملف الفعلي فارغ أو يتجاوز الحد المسموح" if actual_size <= 0 or actual_size > size_limit else "تعذر قراءة الملف كاملًا من التخزين"
             return Response(
                 {
                     "error": {
                         "code": "INVALID_UPLOAD",
-                        "message": "محتوى الملف لا يطابق نوعه أو حجمه",
-                        "details": {},
+                        "message": reason,
+                        "details": {"detectedMimeType": real or "UNKNOWN", "declaredMimeType": a.mime_type, "actualSizeBytes": actual_size, "maxSizeBytes": size_limit},
                     }
                 },
                 status=400,
             )
+        if a.size_bytes != actual_size:
+            a.size_bytes = actual_size
         if a.kind == "VOICE":
             from mutagen import File as MutagenFile
 
@@ -157,7 +172,7 @@ class ConfirmUpload(APIView):
                 )
             a.duration_sec = round(duration)
         a.verified_at = timezone.now()
-        a.save(update_fields=["verified_at"])
+        a.save(update_fields=["verified_at", "size_bytes", "duration_sec"])
         return Response({"verified": True, "attachmentId": a.id})
 
 
@@ -165,8 +180,12 @@ class DownloadView(APIView):
     @extend_schema(responses={200: DownloadResponseSerializer})
     def get(self, request, pk):
         a = get_object_or_404(Attachment, pk=pk)
+        actor = request.user
+        if a.consultation_id and request.headers.get("X-Acting-Lawyer-Id"):
+            from chat.views import acting_chat_user
+            actor = acting_chat_user(request, a.consultation)
         authorized = bool(
-            a.consultation_id and can_access_consultation(request.user, a.consultation)
+            a.consultation_id and can_access_consultation(actor, a.consultation)
         )
         if not authorized and not a.consultation_id:
             from accounts.models import IdentityProfile, RegistrationDocument, User
@@ -174,9 +193,10 @@ class DownloadView(APIView):
 
             authorized = (
                 IdentityProfile.objects.filter(user=request.user)
-                .filter(Q(id_front=a) | Q(id_back=a))
+                .filter(Q(id_front=a) | Q(id_back=a) | Q(selfie_front=a) | Q(selfie_left=a) | Q(selfie_right=a))
                 .exists()
                 or RegistrationDocument.objects.filter(user=request.user, attachment=a).exists()
+                or User.objects.filter(pk=request.user.pk, profile_image=a).exists()
                 or request.user.role in (User.Role.ADMIN, User.Role.MANAGER)
                 or LawyerProfile.objects.filter(
                     office__owner=request.user,

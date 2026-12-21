@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
+from django.db.models import Q
 from rest_framework import serializers
 
 from .models import Attachment, Consultation, Rating
@@ -11,12 +12,13 @@ class ConsultationSerializer(serializers.ModelSerializer):
     lawyer_rating_avg = serializers.SerializerMethodField()
     lawyer_verified = serializers.SerializerMethodField()
     lawyer_profile_image_id = serializers.SerializerMethodField()
-    lawyer_office_name = serializers.CharField(
-        source="lawyer.lawyer_profile.office.legal_name", read_only=True, allow_null=True
-    )
+    lawyer_office_name = serializers.SerializerMethodField()
+    lawyer_freelance = serializers.SerializerMethodField()
     lawyer_office_rating_avg = serializers.SerializerMethodField()
     rating = serializers.SerializerMethodField()
     attachment_ids = serializers.SerializerMethodField()
+    lawyer_service_id = serializers.IntegerField(read_only=True, allow_null=True)
+    lawyer_service_title = serializers.CharField(source="lawyer_service.title", read_only=True, allow_null=True)
 
     class Meta:
         model = Consultation
@@ -31,6 +33,9 @@ class ConsultationSerializer(serializers.ModelSerializer):
             "lawyer_verified",
             "lawyer_profile_image_id",
             "lawyer_office_name",
+            "lawyer_freelance",
+            "lawyer_service_id",
+            "lawyer_service_title",
             "lawyer_office_rating_avg",
             "rating",
             "specialty",
@@ -73,6 +78,20 @@ class ConsultationSerializer(serializers.ModelSerializer):
         except ObjectDoesNotExist:
             return None
 
+    def get_lawyer_office_name(self, obj):
+        try:
+            profile = obj.lawyer.lawyer_profile if obj.lawyer_id else None
+            return profile.office.legal_name if profile and profile.office_id else None
+        except ObjectDoesNotExist:
+            return None
+
+    def get_lawyer_freelance(self, obj):
+        try:
+            profile = obj.lawyer.lawyer_profile if obj.lawyer_id else None
+            return bool(profile and profile.office_id is None)
+        except ObjectDoesNotExist:
+            return False
+
     def get_lawyer_office_rating_avg(self, obj):
         try:
             profile = obj.lawyer.lawyer_profile if obj.lawyer_id else None
@@ -99,17 +118,39 @@ class ConsultationSerializer(serializers.ModelSerializer):
 
 
 class CreateConsultationSerializer(serializers.ModelSerializer):
+    lawyer_service_id = serializers.IntegerField(required=False, write_only=True, min_value=1)
     attachment_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1), required=False, write_only=True, max_length=10
     )
 
     class Meta:
         model = Consultation
-        fields = ["specialty", "title", "description", "attachment_ids"]
+        fields = ["specialty", "title", "description", "attachment_ids", "lawyer_service_id"]
         extra_kwargs = {"specialty": {"required": True}, "attachment_ids": {"write_only": True}}
 
     def validate(self, attrs):
         attachment_ids = attrs.get("attachment_ids", [])
+        service_id = attrs.get("lawyer_service_id")
+        if service_id:
+            from lawyers.models import LawyerService
+
+            service = LawyerService.objects.filter(
+                pk=service_id,
+                is_active=True,
+                lawyer__is_active=True,
+                lawyer__lawyer_profile__is_active=True,
+                lawyer__lawyer_profile__review_status="APPROVED",
+                lawyer__phone_verified_at__isnull=False,
+                lawyer__identity_profile__verified_at__isnull=False,
+                lawyer__lawyer_profile__bar_card_document__attachment__verified_at__isnull=False,
+            ).filter(
+                Q(lawyer__lawyer_profile__office__isnull=True)
+                | Q(lawyer__lawyer_profile__office__is_active=True, lawyer__lawyer_profile__office__is_approved=True)
+            ).first()
+            if not service:
+                raise serializers.ValidationError({"lawyerServiceId": "الخدمة غير متاحة حاليًا."})
+            attrs["_lawyer_service"] = service
+            attrs["specialty"] = service.specialty
         if len(set(attachment_ids)) != len(attachment_ids):
             raise serializers.ValidationError({"attachmentIds": "لا تكرر المرفق نفسه"})
         if attachment_ids:
@@ -125,6 +166,12 @@ class CreateConsultationSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         attachment_ids = validated_data.pop("attachment_ids", [])
+        service = validated_data.pop("_lawyer_service", None)
+        validated_data.pop("lawyer_service_id", None)
+        if service:
+            validated_data["lawyer_service"] = service
+            validated_data["requested_lawyer_id"] = service.lawyer_id
+            validated_data["specialty"] = service.specialty
         consultation = Consultation.objects.create(**validated_data)
         if attachment_ids:
             Attachment.objects.filter(pk__in=attachment_ids).update(consultation=consultation)

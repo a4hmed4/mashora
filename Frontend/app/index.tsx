@@ -13,7 +13,7 @@ export default function IndexRoute() {
     );
   }
   if (!user) return <Redirect href="/auth" />;
-  if (user.role === "LAW_OFFICE") return <Redirect href="/law-office" />;
+  if (user.role === "LAW_OFFICE") return <Redirect href="/(tabs)" />;
   if (user.role === "LAWYER") {
     return <Redirect href={user.accountStatus === "ACTIVE" ? "/lawyer/feed" : "/auth/pending"} />;
   }

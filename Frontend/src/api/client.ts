@@ -6,17 +6,30 @@ import type {
   ApiErrorBody,
   AuthSession,
   AdminStats,
+  AdminReportData,
+  AdminAnalytics,
+  AdminFinanceData,
+  AdminVerificationItem,
+  AdminUserRecord,
+  AdminUserDetail,
+  AdminAuditRecord,
+  AdminSystemHealth,
+  AdminLawOfficeReport,
+  PlatformWithdrawalItem,
   CheckoutResponse,
   Consultation,
   ConsultationStatus,
   LawyerFeedItem,
   LawyerRecord,
   LawyerProfile,
+  LawyerService,
   LawyerFinanceSummary,
+  OfficeFinanceSummary,
   WithdrawalRequest,
   Message,
   Notification,
   Page,
+  Payment,
   PaymentMethod,
   PaymentStatusResponse,
   RegistrationInput,
@@ -24,14 +37,32 @@ import type {
   IdentityScanResult,
   LawOfficeLawyersResponse,
   LawOfficeRecord,
+  LawOfficeDashboard,
   Specialty,
   User,
   TransactionRecord,
 } from "@/types/api";
 
-export const API_BASE_URL = (process.env.EXPO_PUBLIC_API_URL ?? "http://localhost:8000/api/v1")
+const configuredApiUrl = (process.env.EXPO_PUBLIC_API_URL ?? "http://localhost:8000/api/v1")
   .trim()
   .replace(/\/$/, "");
+
+function resolveApiBaseUrl(): string {
+  try {
+    const configured = new URL(configuredApiUrl);
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      configured.hostname = window.location.hostname || "localhost";
+    } else if (Platform.OS !== "web") {
+      const expoHost = Constants.expoConfig?.hostUri?.split(":")[0];
+      if (expoHost && expoHost !== "localhost") configured.hostname = expoHost;
+    }
+    return configured.toString().replace(/\/$/, "");
+  } catch {
+    return configuredApiUrl;
+  }
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
 
 const ACCESS_KEY = "mashora.accessToken";
 const REFRESH_KEY = "mashora.refreshToken";
@@ -192,6 +223,13 @@ async function performRequest<T>(
       );
     }
     return payload as T;
+  }).catch((cause: unknown) => {
+    if (cause instanceof ApiError) throw cause;
+    throw new ApiError(
+      `تعذر الوصول إلى الخادم (${API_BASE_URL}). تأكد من تشغيل Django واتصال الجهاز بالشبكة نفسها.`,
+      "SERVICE_UNREACHABLE",
+      0,
+    );
   });
 }
 
@@ -241,16 +279,23 @@ export const api = {
     logout: (refreshToken: string) =>
       request<void>("/auth/logout", { method: "POST", body: { refreshToken } }),
     me: () => request<User>("/me"),
-    updateMe: (name: string) => request<User>("/me", { method: "PATCH", body: { name } }),
+    updateMe: (changes: { bio?: string; profileImageId?: number | null }) => request<User>("/me", { method: "PATCH", body: changes }),
+    requestEmailVerification: (email: string) => request<{ message: string }>("/me/email/otp/request", { method: "POST", body: { email } }),
+    verifyEmail: (email: string, code: string) => request<User>("/me/email/otp/verify", { method: "POST", body: { email, code } }),
+    requestPhoneVerification: (phone: string) => request<{ message: string }>("/me/phone/otp/request", { method: "POST", body: { phone } }),
+    verifyPhone: (phone: string, code: string) => request<User>("/me/phone/otp/verify", { method: "POST", body: { phone, code } }),
+    submitVerification: (input: { name: string; nationalId: string; address: string; phone: string; practiceAddress?: string; legalName?: string; registrationNumber?: string; officePhone?: string; officeAddress?: string; identityFrontAttachmentId: number; identityBackAttachmentId: number; selfieFrontAttachmentId: number; selfieLeftAttachmentId: number; selfieRightAttachmentId: number; barCardAttachmentId?: number; officeLicenseAttachmentId?: number }) =>
+      request<{ status: string; message: string }>("/me/verification", { method: "POST", body: input }),
   },
   consultations: {
-    create: (input: { specialty: Specialty; title: string; description: string; attachmentIds?: number[] }) =>
+    create: (input: { specialty: Specialty; title: string; description: string; attachmentIds?: number[]; lawyerServiceId?: number }) =>
       request<Consultation>("/consultations", { method: "POST", body: input }),
     mine: (status?: ConsultationStatus, cursor?: string) =>
       request<Page<Consultation>>(
         `/consultations/mine${queryString({ status, cursor, page_size: 20 })}`,
       ),
-    detail: (id: string) => request<Consultation>(`/consultations/${id}`),
+    detail: (id: string, actingLawyerId?: string) => request<Consultation>(`/consultations/${id}`, actingLawyerId ? { headers: { "X-Acting-Lawyer-Id": actingLawyerId } } : {}),
+    delete: (id: string) => request<void>(`/consultations/${id}`, { method: "DELETE" }),
     cancel: (id: string) => request<Consultation>(`/consultations/${id}/cancel`, { method: "POST" }),
     complete: (id: string) =>
       request<Consultation>(`/consultations/${id}/complete`, { method: "POST" }),
@@ -278,7 +323,14 @@ export const api = {
         `/lawyer/consultations/mine${queryString({ status, cursor, page_size: 20 })}`,
       ),
   },
+  services: {
+    list: (specialty?: Specialty, cursor?: string) =>
+      request<Page<LawyerService>>(`/services${queryString({ specialty, cursor, page_size: 20 })}`),
+    detail: (id: number) => request<LawyerService>(`/services/${id}`),
+  },
   payments: {
+    mine: (cursor?: string) =>
+      request<Page<Payment>>(`/payments/mine${queryString({ cursor, page_size: 20 })}`),
     start: (id: string, method: PaymentMethod) =>
       request<CheckoutResponse>(`/consultations/${id}/payments`, {
         method: "POST",
@@ -293,12 +345,14 @@ export const api = {
       }),
   },
   chat: {
-    messages: (id: string, cursor?: string) =>
+    messages: (id: string, cursor?: string, actingLawyerId?: string) =>
       request<Page<Message>>(
         `/consultations/${id}/messages${queryString({ cursor, page_size: 30 })}`,
+        actingLawyerId ? { headers: { "X-Acting-Lawyer-Id": actingLawyerId } } : {},
       ),
-    send: (id: string, input: { text?: string; attachmentId?: number }) =>
-      request<Message>(`/consultations/${id}/messages`, { method: "POST", body: input }),
+    send: (id: string, input: { text?: string; attachmentId?: number }, actingLawyerId?: string) =>
+      request<Message>(`/consultations/${id}/messages`, { method: "POST", body: input, ...(actingLawyerId ? { headers: { "X-Acting-Lawyer-Id": actingLawyerId } } : {}) }),
+    unread: () => request<{ total: number; consultations: Array<{ consultationId: string; unreadCount: number }> }>("/chat/unread"),
   },
   uploads: {
     presign: (input: {
@@ -315,8 +369,8 @@ export const api = {
       request<{ verified: boolean; attachmentId: number }>(`/uploads/${id}/confirm`, {
         method: "POST",
       }),
-    download: (id: number) =>
-      request<{ downloadUrl: string; expiresIn: number }>(`/uploads/${id}/download`),
+    download: (id: number, actingLawyerId?: string) =>
+      request<{ downloadUrl: string; expiresIn: number }>(`/uploads/${id}/download`, actingLawyerId ? { headers: { "X-Acting-Lawyer-Id": actingLawyerId } } : {}),
   },
   notifications: {
     list: (cursor?: string) =>
@@ -329,9 +383,30 @@ export const api = {
   },
   admin: {
     stats: () => request<AdminStats>("/admin/stats"),
+    systemHealth: () => request<AdminSystemHealth>("/admin/system-health"),
+      analytics: (selection: "1m" | "6m" | "1y" | "all" | { from: string; to: string }) =>
+        request<AdminAnalytics>(`/admin/analytics${queryString(typeof selection === "string" ? { period: selection } : selection)}`),
+      report: () => request<AdminReportData>("/admin/report"),
+    auditLog: (cursor?: string, action?: string) => request<Page<AdminAuditRecord>>(`/admin/audit-log${queryString({ cursor, action, page_size: 30 })}`),
+    users: (role?: string, search?: string, cursor?: string, verified?: "true" | "false") =>
+      request<Page<AdminUserRecord>>(`/admin/users${queryString({ role, search, cursor, verified, page_size: 20 })}`),
+    userDetail: (userId: string) => request<AdminUserDetail>(`/admin/users/${userId}`),
+      finance: (report = false) => request<AdminFinanceData>(`/admin/finance${queryString({ report: report ? 1 : undefined })}`),
+    requestPlatformWithdrawal: (input: { amount: number; method: "BANK" | "WALLET"; destination: string }) =>
+      request<PlatformWithdrawalItem>("/admin/platform-withdrawals", { method: "POST", body: input }),
+    settlePlatformWithdrawal: (id: number, action: "paid" | "reject") =>
+      request<PlatformWithdrawalItem>(`/admin/platform-withdrawals/${id}/${action}`, { method: "POST" }),
+    financeAction: (kind: string, id: number, action: "approve" | "reject" | "paid") =>
+      request<{ id: number; status: string }>(`/admin/finance/${kind}/${id}/${action}`, { method: "POST" }),
+    verifications: () => request<{ results: AdminVerificationItem[] }>("/admin/verifications"),
+    verifyIdentity: (userId: string) => request<{ userId: string; verified: boolean }>(`/admin/verifications/${userId}/verify`, { method: "POST" }),
+    reviewVerificationDocument: (userId: string, field: string, action: "approve" | "resubmit", reason = "") => request<{ userId: string; field: string; action: string; reason: string }>(`/admin/verifications/${userId}/request-resubmission`, { method: "POST", body: { field, action, reason } }),
     lawyers: (cursor?: string) =>
       request<Page<LawyerRecord>>(`/admin/lawyers${queryString({ cursor, page_size: 20 })}`),
     lawOffices: () => request<{ results: LawOfficeRecord[] }>("/admin/law-offices"),
+    lawOfficeReport: (officeId: string) => request<AdminLawOfficeReport>(`/admin/law-offices/${officeId}/report`),
+    createLawOffice: (input: { phone: string; email?: string; name: string; legalName: string; registrationNumber: string; officePhone: string; officeAddress: string }) =>
+      request<{ id: string; legalName: string; isActive: boolean }>("/admin/law-offices", { method: "POST", body: input }),
     updateLawOffice: (id: string, isActive: boolean) =>
       request<{ id: string; isApproved: boolean; isActive: boolean }>(
         `/admin/law-offices/${id}`,
@@ -352,33 +427,58 @@ export const api = {
       }),
     consultations: (status?: "stuck" | "unpaid", cursor?: string) =>
       request<Page<Consultation>>(`/admin/consultations${queryString({ status, cursor, page_size: 20 })}`),
-    transactions: (cursor?: string) =>
-      request<Page<TransactionRecord>>(`/admin/transactions${queryString({ cursor, page_size: 20 })}`),
+      transactions: (cursor?: string) =>
+        request<Page<TransactionRecord>>(`/admin/transactions${queryString({ cursor, page_size: 20 })}`),
+      transactionsReport: () => request<TransactionRecord[]>("/admin/transactions?report=1"),
     refund: (paymentId: number) =>
       request<{ id: string; status: "REFUNDED" }>(`/admin/payments/${paymentId}/refund`, { method: "POST" }),
   },
   lawOffice: {
+    dashboard: (period = "6m", from?: string, to?: string) => request<LawOfficeDashboard>(`/law-office/dashboard${queryString({ period, from, to })}`),
     lawyers: () => request<LawOfficeLawyersResponse>("/law-office/lawyers"),
+    addLawyer: (input: { name: string; phone: string; barNumber: string }) => request<{ id: string; name: string; phone: string; reviewStatus: string; isActive: boolean }>("/law-office/lawyers", { method: "POST", body: input }),
+      earnings: (report = false) => request<OfficeFinanceSummary>(`/law-office/earnings${queryString({ report: report ? 1 : undefined })}`),
+    requestWithdrawal: (input: { amount: number; method: "BANK" | "WALLET"; destination: string }) =>
+      request<WithdrawalRequest>("/law-office/withdrawals", { method: "POST", body: input }),
     activateLawyer: (lawyerId: string) =>
       request<{ id: string; isActive: boolean }>(`/law-office/lawyers/${lawyerId}/activate`, {
         method: "POST",
       }),
+    lawyerFeed: (lawyerId: string, specialty?: Specialty, cursor?: string) =>
+      request<Page<Consultation>>(`/law-office/lawyers/${lawyerId}/feed${queryString({ specialty, cursor, page_size: 20 })}`),
+    lawyerConsultations: (lawyerId: string, status?: ConsultationStatus, cursor?: string) =>
+      request<Page<Consultation>>(`/law-office/lawyers/${lawyerId}/consultations${queryString({ status, cursor, page_size: 20 })}`),
+    acceptAsLawyer: (lawyerId: string, consultationId: string, price: number) =>
+      request<Consultation>(`/law-office/lawyers/${lawyerId}/consultations/${consultationId}/accept`, { method: "POST", body: { price } }),
+    completeAsLawyer: (lawyerId: string, consultationId: string) =>
+      request<Consultation>(`/law-office/lawyers/${lawyerId}/consultations/${consultationId}/complete`, { method: "POST" }),
   },
   lawyer: {
     profile: () => request<LawyerProfile>("/lawyer/profile"),
-    updateProfile: (changes: { bio?: string; services?: string[]; profileImageId?: number | null; credentialTitle?: string }) =>
+    updateProfile: (changes: { bio?: string; services?: string[]; specialties?: Specialty[]; profileImageId?: number | null; credentialTitle?: string }) =>
       request<LawyerProfile>("/lawyer/profile", { method: "PATCH", body: changes }),
+    services: () => request<LawyerService[]>("/lawyer/services"),
+    createService: (input: Pick<LawyerService, "title" | "details" | "specialty" | "backgroundColor">) =>
+      request<LawyerService>("/lawyer/services", { method: "POST", body: input }),
+    updateService: (id: number, input: Partial<Pick<LawyerService, "title" | "details" | "specialty" | "backgroundColor" | "isActive">>) =>
+      request<LawyerService>(`/lawyer/services/${id}`, { method: "PATCH", body: input }),
+    deleteService: (id: number) => request<void>(`/lawyer/services/${id}`, { method: "DELETE" }),
     profileConsultations: (status: "ACTIVE" | "COMPLETED" | "IN_PROGRESS", cursor?: string) =>
       request<Page<Consultation>>(`/lawyer/profile/consultations${queryString({ status, cursor, page_size: 20 })}`),
-    earnings: () => request<LawyerFinanceSummary>("/lawyer/earnings"),
+      earnings: (report = false) => request<LawyerFinanceSummary>(`/lawyer/earnings${queryString({ report: report ? 1 : undefined })}`),
     requestWithdrawal: (input: { amount: number; method: "BANK" | "WALLET"; destination: string }) =>
       request<WithdrawalRequest>("/lawyer/withdrawals", { method: "POST", body: input }),
     withdrawals: (cursor?: string) => request<Page<WithdrawalRequest>>(`/lawyer/withdrawals${queryString({ cursor, page_size: 20 })}`),
   },
 };
 
-export async function registerForPushNotifications(): Promise<void> {
-  if (Platform.OS === "web") throw new Error("الإشعارات متاحة على أجهزة iOS وAndroid فقط.");
+export async function registerForPushNotifications(): Promise<"local" | "push"> {
+  if (Platform.OS === "web") {
+    if (!("Notification" in globalThis)) throw new Error("المتصفح الحالي لا يدعم تنبيهات سطح المكتب.");
+    const permission = await globalThis.Notification.requestPermission();
+    if (permission !== "granted") throw new Error("اسمح بإشعارات المتصفح من إعدادات الموقع ثم أعد المحاولة.");
+    return "local";
+  }
   if (Platform.OS === "android") {
     await Notifications.setNotificationChannelAsync("mashora-updates", {
       name: "تحديثات مشوري",
@@ -388,10 +488,16 @@ export async function registerForPushNotifications(): Promise<void> {
   const permissions = await Notifications.getPermissionsAsync();
   const result = permissions.status === "granted" ? permissions : await Notifications.requestPermissionsAsync();
   if (result.status !== "granted") throw new Error("لم يتم السماح بإرسال الإشعارات.");
+  if (Constants.appOwnership === "expo") return "local";
   const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId;
-  if (!projectId) throw new Error("أضف EXPO_PUBLIC_EAS_PROJECT_ID إلى إعداد Expo لإكمال التسجيل.");
-  const token = await Notifications.getExpoPushTokenAsync({ projectId });
-  await api.notifications.registerDevice(token.data);
+  if (!projectId) return "local";
+  try {
+    const token = await Notifications.getExpoPushTokenAsync({ projectId });
+    await api.notifications.registerDevice(token.data);
+    return "push";
+  } catch {
+    return "local";
+  }
 }
 
 export async function uploadFile(
@@ -452,12 +558,13 @@ export function chatWebSocketUrl(consultationId: string): string {
 export async function connectChat(
   consultationId: string,
   onFrame: (frame: { type: string; data?: unknown }) => void,
+  actingLawyerId?: string,
 ): Promise<WebSocket> {
   const token = await getStoredItem(ACCESS_KEY);
   if (!token) throw new ApiError("سجل الدخول لمتابعة المحادثة", "AUTHENTICATION_REQUIRED", 401);
   const socket = new WebSocket(chatWebSocketUrl(consultationId));
   socket.onopen = () => {
-    socket.send(JSON.stringify({ type: "auth", token }));
+    socket.send(JSON.stringify({ type: "auth", token, ...(actingLawyerId ? { actingLawyerId } : {}) }));
     onFrame({ type: "socket:open" });
   };
   socket.onclose = () => onFrame({ type: "socket:close" });

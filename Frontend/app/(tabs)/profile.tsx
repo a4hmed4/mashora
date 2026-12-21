@@ -6,9 +6,10 @@ import { useFocusEffect } from "expo-router";
 import { useAuth } from "@/auth/AuthProvider";
 import { api, ApiError, registerForPushNotifications, uploadFile } from "@/api/client";
 import { Button, Card, ErrorNotice, Field, Screen, StatusPill, Text, TopBar } from "@/components/ui";
-import type { Consultation, LawyerProfile } from "@/types/api";
+import type { Consultation, LawyerProfile, Specialty } from "@/types/api";
 import { consultationNumber, formatDateTime, formatEGP } from "@/format";
 import { colors, radii, spacing } from "@/theme";
+import { openFileInApp } from "@/files/openInApp";
 
 const roleLabel: Record<string, string> = {
   CLIENT: "عميل",
@@ -17,19 +18,24 @@ const roleLabel: Record<string, string> = {
   MANAGER: "مدير",
   ADMIN: "مسؤول النظام",
 };
+const lawyerSpecialties: Array<{ value: Specialty; label: string }> = [
+  { value: "CRIMINAL", label: "جنائي" }, { value: "CIVIL", label: "مدني" },
+  { value: "FAMILY", label: "أحوال شخصية" }, { value: "COMMERCIAL", label: "شركات وتجاري" },
+  { value: "REAL_ESTATE", label: "عقاري" }, { value: "LABOR", label: "عمالي" },
+];
 
 export default function ProfileScreen() {
   const { user, updateUser, signOut } = useAuth();
-  const [name, setName] = useState(user?.name ?? "");
+  const [bio, setBio] = useState(user?.bio ?? "");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [registeringPush, setRegisteringPush] = useState(false);
   const [lawyerProfile, setLawyerProfile] = useState<LawyerProfile | null>(null);
+  const [accountDetails, setAccountDetails] = useState<typeof user | null>(null);
   const [profilePhotoUrl, setProfilePhotoUrl] = useState("");
   const [lawyerBio, setLawyerBio] = useState("");
-  const [servicesText, setServicesText] = useState("");
   const [lawyerConsultations, setLawyerConsultations] = useState<Consultation[]>([]);
   const [savingLawyerProfile, setSavingLawyerProfile] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -44,7 +50,6 @@ export default function ProfileScreen() {
       ]);
       setLawyerProfile(profile);
       setLawyerBio(profile.bio);
-      setServicesText(profile.services.join("، "));
       setLawyerConsultations([...active.results, ...completed.results]);
       if (profile.profileImageId) {
         const signed = await api.uploads.download(profile.profileImageId);
@@ -57,14 +62,31 @@ export default function ProfileScreen() {
 
   useFocusEffect(useCallback(() => { void loadLawyerProfile(); }, [loadLawyerProfile]));
 
+  const loadAccountDetails = useCallback(async () => {
+    try {
+      const details = await api.auth.me(); setAccountDetails(details); setBio(details.bio ?? ""); await updateUser(details);
+      if (user?.role !== "LAWYER" && details.profileImageId) {
+        const signed = await api.uploads.download(details.profileImageId);
+        setProfilePhotoUrl(signed.downloadUrl);
+      } else if (user?.role !== "LAWYER") setProfilePhotoUrl("");
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : "تعذر تحميل بيانات الحساب.");
+    }
+  }, [user?.role, updateUser]);
+  useFocusEffect(useCallback(() => { void loadAccountDetails(); }, [loadAccountDetails]));
+
   const saveLawyerProfile = async () => {
+    if (!lawyerProfile?.specialties.length) {
+      setError("اختر مجالاً قانونياً واحداً على الأقل.");
+      return;
+    }
     setSavingLawyerProfile(true);
     setError("");
     setNotice("");
     try {
       const updated = await api.lawyer.updateProfile({
         bio: lawyerBio.trim(),
-        services: servicesText.split(/[،,]/).map((item) => item.trim()).filter(Boolean),
+        specialties: lawyerProfile?.specialties ?? [],
       });
       setLawyerProfile(updated);
       setNotice("تم حفظ النبذة والخدمات.");
@@ -92,8 +114,15 @@ export default function ProfileScreen() {
       const upload = await api.uploads.presign({ kind: "IMAGE", fileName: asset.fileName ?? "lawyer-profile.jpg", mimeType, sizeBytes });
       await uploadFile(asset.uri, upload.uploadUrl, mimeType, asset.file);
       await api.uploads.confirm(upload.attachmentId);
-      await api.lawyer.updateProfile({ profileImageId: upload.attachmentId });
-      await loadLawyerProfile();
+      if (user?.role === "LAWYER") {
+        await api.lawyer.updateProfile({ profileImageId: upload.attachmentId });
+        await loadLawyerProfile();
+      } else {
+        const updated = await api.auth.updateMe({ profileImageId: upload.attachmentId });
+        await updateUser(updated);
+        setProfilePhotoUrl((await api.uploads.download(upload.attachmentId)).downloadUrl);
+      }
+      await loadAccountDetails();
       setNotice("تم تحديث صورة الملف الشخصي.");
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : caught instanceof Error ? caught.message : "تعذر تحديث الصورة.");
@@ -103,15 +132,11 @@ export default function ProfileScreen() {
   };
 
   const save = async () => {
-    if (name.trim().length < 2) {
-      setError("اكتب اسماً مكوّناً من حرفين على الأقل.");
-      return;
-    }
     setSaving(true);
     setError("");
     setNotice("");
     try {
-      const updated = await api.auth.updateMe(name.trim());
+      const updated = await api.auth.updateMe({ bio: bio.trim() });
       await updateUser(updated);
       setNotice("تم تحديث بياناتك.");
     } catch (caught) {
@@ -132,8 +157,10 @@ export default function ProfileScreen() {
     setError("");
     setNotice("");
     try {
-      await registerForPushNotifications();
-      setNotice("تم تفعيل إشعارات مشوري على هذا الجهاز.");
+      const mode = await registerForPushNotifications();
+      setNotice(mode === "push"
+        ? "تم تفعيل الإشعارات الفورية لهذا الجهاز. ستصل التنبيهات الجديدة عند إغلاق التطبيق أيضاً."
+        : "تم تفعيل تنبيهات الجهاز أثناء استخدام التطبيق. لتصل عند إغلاقه، ثبّت Development Build واربط المشروع بـ EAS.");
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : caught instanceof Error ? caught.message : "تعذر تفعيل الإشعارات.");
     } finally {
@@ -141,30 +168,85 @@ export default function ProfileScreen() {
     }
   };
 
+  const accountVerified = Boolean(accountDetails?.isVerified);
+
+  const openAccountFile = async (attachmentId: number) => {
+    try {
+      const file = await api.uploads.download(attachmentId);
+      await openFileInApp(file.downloadUrl);
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : "تعذر فتح مستند الحساب.");
+    }
+  };
+
   return (
     <Screen>
       <TopBar title="حسابي" subtitle="بياناتك وإعدادات التطبيق" />
       <Card style={styles.profileCard}>
-        {user?.role === "LAWYER" ? (
-          <Pressable onPress={() => void changeProfilePhoto()} accessibilityRole="button" accessibilityLabel="تغيير صورة المحامي">
+        <Pressable onPress={() => void changeProfilePhoto()} accessibilityRole="button" accessibilityLabel="تغيير صورة الملف الشخصي">
             {profilePhotoUrl ? <Image source={{ uri: profilePhotoUrl }} style={styles.avatarImage} /> : <View style={styles.avatar}><Text size={28} color={colors.gold} weight="bold">{user?.name?.trim().charAt(0) || "م"}</Text></View>}
-            <Text size={12} color={colors.navy} weight="bold">{uploadingPhoto ? "جارٍ رفع الصورة…" : "تغيير الصورة"}</Text>
-          </Pressable>
-        ) : <View style={styles.avatar}><Text size={28} color={colors.gold} weight="bold">{user?.name?.trim().charAt(0) || "م"}</Text></View>}
-        <Text size={19} weight="bold">{user?.name || "مستخدم مشوري"}</Text>
+            <Text size={12} color={colors.navy} weight="bold">{uploadingPhoto ? "جارٍ رفع الصورة…" : "إضافة أو تغيير الصورة"}</Text>
+        </Pressable>
+        <View style={styles.nameRow}>
+          <View accessibilityLabel={accountVerified ? "حساب موثّق" : "حساب غير موثّق"} style={[styles.verifiedCheck, !accountVerified && styles.unverifiedCheck]}><Text size={11} color="#FFFFFF" weight="bold">✓</Text></View>
+          <Text size={19} weight="bold">{user?.name || "مستخدم مشوري"}</Text>
+        </View>
         <Text size={13} color={colors.muted}>{roleLabel[user?.role ?? "CLIENT"]}</Text>
-        {lawyerProfile?.verifiedBadge ? <Text size={13} color={colors.green} weight="bold">✓ محامٍ موثّق</Text> : null}
         {lawyerProfile ? <Text size={13} color={colors.gold} weight="bold">★ {Number(lawyerProfile.ratingAvg).toFixed(1)} · {lawyerProfile.ratingCount} تقييم</Text> : null}
         {user?.phone ? <Text size={13} color={colors.muted}>{user.phone}</Text> : null}
         {user?.email ? <Text size={13} color={colors.muted}>{user.email}</Text> : null}
       </Card>
+      <Card>
+        <Text size={16} weight="bold">بيانات الحساب والتوثيق</Text>
+        <Info label="حالة الحساب" value={accountDetails?.accountStatus || "نشط"} />
+        {accountDetails?.identityProfile ? <>
+          <Info label="الرقم القومي" value={accountDetails.identityProfile.nationalId} />
+          <Info label="عنوان السكن" value={accountDetails.identityProfile.address} />
+          <Info label="حالة الهوية" value={accountDetails.identityProfile.verified ? "تم التوثيق" : "قيد المراجعة"} positive={accountDetails.identityProfile.verified} />
+          <Pressable onPress={() => void openAccountFile(accountDetails.identityProfile!.frontAttachmentId)}><Text size={12} color={colors.navy} weight="bold">عرض صورة الهوية الأمامية بأمان</Text></Pressable>
+          {accountDetails.identityProfile.backAttachmentId ? <Pressable onPress={() => void openAccountFile(accountDetails.identityProfile!.backAttachmentId!)}><Text size={12} color={colors.navy} weight="bold">عرض صورة الهوية الخلفية بأمان</Text></Pressable> : null}
+        </> : <Text size={12} color={colors.muted}>بيانات الهوية لم تُستكمل بعد.</Text>}
+        <Info label="رقم الهاتف" value={`${accountDetails?.phone || user?.phone || "غير مسجل"} · ${accountDetails?.phoneVerified ? "موثق" : "غير موثق"}`} positive={Boolean(accountDetails?.phoneVerified)} />
+        <Info label="البريد الإلكتروني" value={`${accountDetails?.email || user?.email || "غير مسجل"} · ${accountDetails?.emailVerified ? "موثق" : "غير موثق"}`} positive={Boolean(accountDetails?.emailVerified)} />
+        <Text size={12} color={colors.muted}>أكمل أو حدّث بيانات الهوية والعنوان ومقر العمل والمستندات. تُلتقط صور التوثيق بالكاميرا مباشرة.</Text>
+        <Button title="إكمال البيانات والتقاط المستندات" variant="outline" onPress={() => router.push("/account/verification")} />
+      </Card>
+      {accountDetails?.registrationDocuments?.length ? (
+        <Card>
+          <Text size={16} weight="bold">مستندات التسجيل</Text>
+          {accountDetails.registrationDocuments.map((document, index) => (
+            <Pressable key={`${document.kind}-${index}`} onPress={() => void openAccountFile(document.attachmentId)} style={styles.consultationRow}>
+              <Text weight="medium">{document.kind === "LAWYER_BAR_CARD" ? "كارنيه مزاولة المهنة" : "ترخيص المكتب"}</Text>
+              <Text size={12} color={document.verified ? colors.green : colors.orange}>{document.verified ? "تم التحقق" : "قيد المراجعة"} · عرض آمن</Text>
+            </Pressable>
+          ))}
+        </Card>
+      ) : null}
+      {accountDetails?.officeProfile ? (
+        <Card>
+          <Text size={16} weight="bold">بيانات المكتب</Text>
+          <Info label="اسم المكتب" value={accountDetails.officeProfile.legalName} />
+          <Info label="رقم المكتب" value={accountDetails.officeProfile.phone} />
+          <Info label="العنوان" value={accountDetails.officeProfile.address} />
+          <Info label="حالة الاعتماد" value={accountDetails.officeProfile.isApproved ? "معتمد" : "بانتظار اعتماد الإدارة"} positive={accountDetails.officeProfile.isApproved} />
+          <Info label="تقييم المكتب" value={`★ ${Number(accountDetails.officeProfile.ratingAvg).toFixed(1)} / 5`} />
+          <Button title="رصيد المكتب والأرباح" onPress={() => router.push("/law-office/earnings")} />
+        </Card>
+      ) : null}
       {user?.role === "LAWYER" && lawyerProfile ? (
         <>
           <Card>
             <Text size={17} weight="bold">نبذة وخدمات المحامي</Text>
+            <Text size={13} weight="bold">مجالات المحاماة</Text>
+            <View style={styles.specialtiesWrap}>
+              {lawyerSpecialties.map((item) => {
+                const selected = lawyerProfile.specialties.includes(item.value);
+                return <Pressable key={item.value} accessibilityRole="button" accessibilityState={{ selected }} onPress={() => setLawyerProfile((current) => current ? { ...current, specialties: selected ? current.specialties.filter((value) => value !== item.value) : [...current.specialties, item.value] } : current)} style={[styles.specialtyChip, selected && styles.specialtyChipSelected]}><Text size={12} color={selected ? colors.surface : colors.navy} weight="bold">{selected ? "✓ " : ""}{item.label}</Text></Pressable>;
+              })}
+            </View>
             <Field label="نبذة عنك" value={lawyerBio} onChangeText={setLawyerBio} multiline maxLength={3000} placeholder="اكتب خبراتك ومجالات عملك" />
-            <Field label="الخدمات (افصل بينها بفاصلة)" value={servicesText} onChangeText={setServicesText} multiline maxLength={1800} placeholder="صياغة العقود، الاستشارات، التمثيل القانوني" />
             <Button title="حفظ الملف المهني" loading={savingLawyerProfile} onPress={() => void saveLawyerProfile()} />
+            <Button title="إدارة بطاقات الخدمات" variant="outline" onPress={() => router.push("/lawyer/services")} />
           </Card>
           <View style={styles.statsGrid}>
             <Stat label="التقييم" value={`${Number(lawyerProfile.ratingAvg).toFixed(1)} / 5`} />
@@ -184,7 +266,6 @@ export default function ProfileScreen() {
             <Verification label="البريد الإلكتروني" verified={lawyerProfile.emailVerified} />
             <Verification label="كارنيه مزاولة المهنة" verified={lawyerProfile.barCardVerified} />
           </Card>
-          <Button title="الأرباح والسحب" onPress={() => router.push("/lawyer/earnings")} />
           <Card>
             <Text size={17} weight="bold">استشاراتي الجارية والمكتملة</Text>
             {lawyerConsultations.length ? lawyerConsultations.map((item) => (
@@ -208,13 +289,24 @@ export default function ProfileScreen() {
           </Card>
         </>
       ) : null}
-      <Card>
-        <Text size={16} weight="bold">البيانات الشخصية</Text>
-        <Field label="الاسم" value={name} onChangeText={setName} maxLength={160} />
-        <Button title="حفظ التغييرات" loading={saving} onPress={save} />
-      </Card>
+      {user?.role === "LAWYER" ? (
+        <Button title="الأرباح والسحب" onPress={() => router.push("/lawyer/earnings")} />
+      ) : null}
+      {user?.role === "LAWYER" && !lawyerProfile ? (
+        <Card>
+          <Text weight="bold">الملف المهني غير متاح حاليًا</Text>
+          <Text size={12} color={colors.muted}>تأكد من تشغيل خدمة الباك اند وتحديثها بآخر migrations، ثم أعد المحاولة.</Text>
+          <Button title="إعادة تحميل الملف" variant="outline" onPress={() => void loadLawyerProfile()} />
+        </Card>
+      ) : null}
+      {user?.role !== "LAWYER" ? <Card>
+        <Text size={16} weight="bold">{user?.role === "LAW_OFFICE" ? "نبذة المكتب" : "نبذتك الشخصية"}</Text>
+        <Field label={user?.role === "LAW_OFFICE" ? "عن المكتب وخدماته" : "نبذة عنك"} value={bio} onChangeText={setBio} multiline maxLength={3000} placeholder={user?.role === "LAW_OFFICE" ? "اكتب نبذة المكتب وخبراته وخدماته" : "اكتب نبذة قصيرة عنك"} />
+        <Button title="حفظ النبذة" loading={saving} onPress={save} />
+      </Card> : null}
       {error ? <ErrorNotice message={error} /> : null}
       {notice ? <Text color={colors.green} weight="bold">{notice}</Text> : null}
+      <Button title="إقرار وشروط استخدام الحساب PDF" variant="outline" onPress={() => router.push("/account/terms")} />
       <Button title="الإشعارات" variant="outline" onPress={() => router.push("/notifications")} />
       <Button title="تفعيل إشعارات هذا الجهاز" variant="outline" loading={registeringPush} onPress={() => void enableNotifications()} />
       <Button title="تسجيل الخروج" variant="outline" loading={loggingOut} onPress={() => void logout()} />
@@ -227,9 +319,15 @@ const styles = StyleSheet.create({
   profileCard: { alignItems: "center", paddingVertical: spacing.xl },
   avatar: { width: 74, height: 74, borderRadius: 26, backgroundColor: colors.navy, alignItems: "center", justifyContent: "center", marginBottom: spacing.xs },
   avatarImage: { width: 84, height: 84, borderRadius: 42, marginBottom: spacing.xs, borderWidth: 2, borderColor: colors.gold },
+  nameRow: { flexDirection: "row-reverse", alignItems: "center", gap: 7, marginTop: spacing.xs },
+  verifiedCheck: { width: 19, height: 19, borderRadius: 10, backgroundColor: "#1877F2", alignItems: "center", justifyContent: "center" },
+  unverifiedCheck: { backgroundColor: "#9AA3AD" },
   statsGrid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm },
   consultationRow: { paddingVertical: spacing.xs, borderBottomWidth: 1, borderBottomColor: colors.border, gap: 3 },
   reviewRow: { paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.border, gap: 2 },
+  specialtiesWrap: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
+  specialtyChip: { borderWidth: 1, borderColor: colors.border, borderRadius: radii.pill, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
+  specialtyChipSelected: { backgroundColor: colors.navy, borderColor: colors.navy },
   verificationRow: { flexDirection: "row", justifyContent: "space-between", paddingVertical: spacing.xs },
 });
 
@@ -239,4 +337,8 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 function Verification({ label, verified }: { label: string; verified: boolean }) {
   return <View style={styles.verificationRow}><Text>{label}</Text><Text color={verified ? colors.green : colors.orange} weight="bold">{verified ? "✓ موثّق" : "بانتظار التوثيق"}</Text></View>;
+}
+
+function Info({ label, value, positive }: { label: string; value: string; positive?: boolean }) {
+  return <View style={styles.verificationRow}><Text size={12} color={colors.muted}>{label}</Text><Text size={12} color={positive === undefined ? colors.ink : positive ? colors.green : colors.orange} weight="medium">{value}</Text></View>;
 }

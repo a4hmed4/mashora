@@ -66,7 +66,7 @@ def used_key(identity, version):
 
 
 def request_otp(identity, provider=None):
-    # Increment identity/IP limits in the OTP API view; only a digest is stored.
+    # Store only a keyed digest and enforce a maximum of five verification attempts.
     code = f"{secrets.randbelow(1_000_000):06d}"
     version = uuid.uuid4().hex
     digest = hmac.new(

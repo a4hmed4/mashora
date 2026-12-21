@@ -16,6 +16,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { ConsultationStatus, Specialty } from "@/types/api";
 import { colors, radii, spacing } from "@/theme";
+import { useAuth } from "@/auth/AuthProvider";
 
 type TextProps = PropsWithChildren<{
   size?: number;
@@ -166,6 +167,7 @@ export function Field({
   multiline,
   ...props
 }: TextInputProps & { label: string; error?: string }) {
+  const { notifyActivity } = useAuth();
   return (
     <View style={styles.fieldWrap}>
       <Text size={14} weight="medium" style={styles.fieldLabel}>{label}</Text>
@@ -174,6 +176,8 @@ export function Field({
         selectionColor={colors.navy}
         textAlign="right"
         multiline={multiline}
+        onFocus={(event) => { notifyActivity(); props.onFocus?.(event); }}
+        onChangeText={(value) => { notifyActivity(); props.onChangeText?.(value); }}
         style={[styles.input, multiline && styles.multiline, props.editable === false && styles.disabledInput]}
         {...props}
       />

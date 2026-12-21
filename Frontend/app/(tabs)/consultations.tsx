@@ -27,6 +27,7 @@ export default function ConsultationsScreen() {
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
+  const [unreadByConsultation, setUnreadByConsultation] = useState<Record<string, number>>({});
   const isLawyer = user?.role === "LAWYER";
 
   const load = useCallback(async () => {
@@ -38,6 +39,8 @@ export default function ConsultationsScreen() {
         : await api.consultations.mine(status);
       setResults(page.results);
       setNext(page.next);
+      const unread = await api.chat.unread().catch(() => ({ total: 0, consultations: [] }));
+      setUnreadByConsultation(Object.fromEntries(unread.consultations.map((item) => [item.consultationId, item.unreadCount])));
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : "تعذر تحميل الاستشارات.");
     } finally {
@@ -86,6 +89,7 @@ export default function ConsultationsScreen() {
         <ConsultationCard
           key={consultation.id}
           consultation={consultation}
+          unreadCount={unreadByConsultation[consultation.id] ?? 0}
           onPress={() => router.push({ pathname: "/consultations/[id]", params: { id: consultation.id } })}
         />
       ))}

@@ -1,6 +1,6 @@
 import { router } from "expo-router";
 import { useState } from "react";
-import { View } from "react-native";
+import { Modal, ScrollView, View } from "react-native";
 import { ApiError, api } from "@/api/client";
 import { Button, Card, ErrorNotice, Field, Screen, Text } from "@/components/ui";
 import { colors, spacing } from "@/theme";
@@ -9,6 +9,7 @@ export default function SignInScreen() {
   const [identity, setIdentity] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [privacyVisible, setPrivacyVisible] = useState(false);
 
   const requestCode = async (flow: "login" | "register" = "login") => {
     const normalized = identity.trim();
@@ -57,12 +58,27 @@ export default function SignInScreen() {
           title="إنشاء حساب جديد"
           variant="outline"
           loading={loading}
-          onPress={() => void requestCode("register")}
+          onPress={() => { setError(""); setPrivacyVisible(true); }}
         />
       </Card>
       <Text size={12} color={colors.muted} style={{ textAlign: "center", marginTop: spacing.md }}>
         بالمتابعة، ستتمكن من التواصل مع محامٍ معتمد ومتابعة طلباتك في مكان آمن.
       </Text>
+      <Modal visible={privacyVisible} transparent animationType="fade" onRequestClose={() => setPrivacyVisible(false)}>
+        <View style={{ flex: 1, backgroundColor: "rgba(13,31,50,0.6)", justifyContent: "center", padding: 22 }}>
+          <Card style={{ maxHeight: "82%", gap: spacing.sm }}>
+            <Text size={20} weight="bold" color={colors.navy}>الخصوصية والموافقة</Text>
+            <ScrollView showsVerticalScrollIndicator>
+              <Text color={colors.muted} style={{ lineHeight: 25 }}>
+                لمعالجة طلب التسجيل، سيُطلب منك تقديم بيانات الهوية والعنوان ورقم الهاتف، وقد نطلب صور وجهي البطاقة وصورًا مباشرة للوجه من الأمام والجانبين. تُخزن هذه البيانات بشكل خاص وتُتاح لموظفي التوثيق المخولين لمراجعة الحساب، ولا تظهر للعملاء الآخرين. عند اختيار حساب محامٍ أو مكتب، تُستخدم بيانات المهنة والعنوان والمستندات للتحقق من الصفة المهنية. يمكنك طلب تحديث بياناتك أو حذف الحساب عبر الدعم، مع مراعاة السجلات الواجب الاحتفاظ بها للعمليات القانونية والمالية.
+              </Text>
+            </ScrollView>
+            {error ? <ErrorNotice message={error} /> : null}
+            <Button title="أوافق وأتابع برمز التحقق" loading={loading} onPress={() => { setPrivacyVisible(false); void requestCode("register"); }} />
+            <Button title="ليس الآن" variant="outline" onPress={() => setPrivacyVisible(false)} />
+          </Card>
+        </View>
+      </Modal>
     </Screen>
   );
 }

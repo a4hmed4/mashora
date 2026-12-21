@@ -111,7 +111,6 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "anon": "120/hour",
         "user": "1200/hour",
-        "otp": "5/hour",
         "webhook": "600/hour",
     },
 }
@@ -139,6 +138,8 @@ SIMPLE_JWT = {
     "UPDATE_LAST_LOGIN": False,
 }
 CORS_ALLOWED_ORIGINS = env.list("CORS_ORIGINS", default=[])
+from corsheaders.defaults import default_headers
+CORS_ALLOW_HEADERS = (*default_headers, "x-acting-lawyer-id")
 REDIS_URL = env("REDIS_URL", default="redis://localhost:6379/0" if DEBUG else "")
 if not DEBUG and not REDIS_URL:
     raise RuntimeError("REDIS_URL is required in production")
@@ -160,10 +161,13 @@ PAYMENT_DEADLINE_HOURS = env.int("PAYMENT_DEADLINE_HOURS", default=24)
 MIN_CONSULTATION_PRICE = env.int("MIN_CONSULTATION_PRICE", default=100)
 MAX_CONSULTATION_PRICE = env.int("MAX_CONSULTATION_PRICE", default=5000)
 PLATFORM_COMMISSION_PERCENT = env.int("PLATFORM_COMMISSION_PERCENT", default=20)
+OFFICE_EARNING_PERCENT = env.int("OFFICE_EARNING_PERCENT", default=30)
 MIN_WITHDRAWAL_AMOUNT = env.int("MIN_WITHDRAWAL_AMOUNT", default=100)
 MAX_WITHDRAWAL_AMOUNT = env.int("MAX_WITHDRAWAL_AMOUNT", default=50000)
-if not 0 <= PLATFORM_COMMISSION_PERCENT <= 100:
-    raise RuntimeError("PLATFORM_COMMISSION_PERCENT must be between 0 and 100")
+if not 0 <= PLATFORM_COMMISSION_PERCENT <= 100 or not 0 <= OFFICE_EARNING_PERCENT <= 100:
+    raise RuntimeError("Commission and office earning percentages must be between 0 and 100")
+if PLATFORM_COMMISSION_PERCENT + OFFICE_EARNING_PERCENT > 100:
+    raise RuntimeError("Platform and office earning percentages cannot exceed 100 in total")
 if MIN_WITHDRAWAL_AMOUNT < 1 or MAX_WITHDRAWAL_AMOUNT < MIN_WITHDRAWAL_AMOUNT:
     raise RuntimeError("Withdrawal limits are invalid")
 OTP_PEPPER = env("OTP_PEPPER", default="")
@@ -218,9 +222,6 @@ PAYMOB_API_BASE_URL = env("PAYMOB_API_BASE_URL", default="https://accept.paymob.
 PAYMENT_PROVIDER = env("PAYMENT_PROVIDER", default="mock" if DEBUG else "paymob")
 EXPO_ACCESS_TOKEN = env("EXPO_ACCESS_TOKEN", default="")
 OTP_PROVIDER = env("OTP_PROVIDER", default="console" if DEBUG else "multi")
-OTP_REQUESTS_PER_HOUR = env.int("OTP_REQUESTS_PER_HOUR", default=3)
-if OTP_REQUESTS_PER_HOUR < 1:
-    raise RuntimeError("OTP_REQUESTS_PER_HOUR must be at least 1")
 SMS_PROVIDER_URL = env("SMS_PROVIDER_URL", default="")
 SMS_PROVIDER_TOKEN = env("SMS_PROVIDER_TOKEN", default="")
 EMAIL_HOST = env("EMAIL_HOST", default="")

@@ -103,6 +103,8 @@ def accept_consultation(consultation_id, lawyer, price):
     )
     if not row:
         raise Conflict("تم حجز الاستشارة بواسطة محامٍ آخر", code="CONSULTATION_ALREADY_TAKEN")
+    if row.requested_lawyer_id and row.requested_lawyer_id != lawyer.pk:
+        raise Conflict("هذه الاستشارة موجهة لمحامٍ آخر", code="CONSULTATION_TARGETED_TO_OTHER_LAWYER")
     profile = LawyerProfile.objects.select_for_update().filter(user=lawyer, is_active=True).first()
     if not profile or row.specialty not in profile.specialties:
         raise Conflict("هذه الاستشارة خارج تخصصات حسابك", code="LAWYER_SPECIALTY_MISMATCH")

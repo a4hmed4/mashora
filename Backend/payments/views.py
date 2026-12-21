@@ -17,7 +17,8 @@ from consultations.models import Consultation
 from consultations.services import transition
 from core.exceptions import Conflict
 from core.models import AuditLog
-from core.permissions import can_access_consultation
+from core.permissions import IsClient, can_access_consultation, require_verified_account
+from core.pagination import DefaultCursorPagination
 
 from .models import Payment
 from .providers import PaymentProviderError, provider
@@ -65,6 +66,7 @@ class WebhookResponseSerializer(serializers.Serializer):
 class StartPayment(APIView):
     @extend_schema(request=PaymentRequestSerializer, responses={201: CheckoutResponseSerializer})
     def post(self, request, pk):
+        require_verified_account(request.user)
         s = PaymentRequestSerializer(data=request.data)
         s.is_valid(raise_exception=True)
         ref = secrets.token_urlsafe(20)
@@ -123,6 +125,31 @@ class PaymentStatus(APIView):
             raise PermissionDenied("غير مسموح")
         p = c.payments.order_by("-created_at").first()
         return Response({"status": p.status if p else "NONE", "consultationStatus": c.status})
+
+
+class ClientPaymentSerializer(serializers.ModelSerializer):
+    consultation_id = serializers.UUIDField(read_only=True)
+    consultation_number = serializers.IntegerField(source="consultation.public_number", read_only=True)
+    consultation_title = serializers.CharField(source="consultation.title", read_only=True)
+
+    class Meta:
+        model = Payment
+        fields = (
+            "id", "consultation_id", "consultation_number", "consultation_title",
+            "amount", "currency", "method", "provider", "provider_ref", "status", "created_at",
+        )
+
+
+class ClientPayments(APIView):
+    permission_classes = [IsClient]
+
+    def get(self, request):
+        queryset = Payment.objects.filter(consultation__client=request.user).select_related(
+            "consultation"
+        ).order_by("-created_at", "-id")
+        paginator = DefaultCursorPagination()
+        page = paginator.paginate_queryset(queryset, request, view=self)
+        return paginator.get_paginated_response(ClientPaymentSerializer(page, many=True).data)
 
 
 class Webhook(APIView):

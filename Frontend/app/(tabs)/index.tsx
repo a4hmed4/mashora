@@ -7,8 +7,10 @@ import { ConsultationCard } from "@/components/consultation-card";
 import { LawyerFeedCard } from "@/components/lawyer-feed-card";
 import { Button, Card, EmptyState, ErrorNotice, Screen, Text, TopBar, specialtyLabel } from "@/components/ui";
 import { formatNumber } from "@/format";
-import type { Consultation, LawyerFeedItem, Specialty } from "@/types/api";
+import type { Consultation, LawyerFeedItem, LawyerProfile, Specialty } from "@/types/api";
 import { colors, radii, spacing } from "@/theme";
+import LawOfficeDashboard from "../law-office";
+import AdminScreen from "../admin";
 
 const specialties: Specialty[] = ["CIVIL", "FAMILY", "CRIMINAL", "COMMERCIAL", "REAL_ESTATE", "LABOR"];
 const specialtyGlyphs: Record<Specialty, string> = {
@@ -21,9 +23,10 @@ const specialtyGlyphs: Record<Specialty, string> = {
 };
 
 export default function HomeScreen() {
-  const { user, signOut } = useAuth();
+  const { user } = useAuth();
   const [clientCases, setClientCases] = useState<Consultation[]>([]);
   const [feed, setFeed] = useState<LawyerFeedItem[]>([]);
+  const [lawyerProfile, setLawyerProfile] = useState<LawyerProfile | null>(null);
   const [specialty, setSpecialty] = useState<Specialty | undefined>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -34,8 +37,9 @@ export default function HomeScreen() {
     setError("");
     try {
       if (isLawyer) {
-        const result = await api.consultations.feed(specialty);
+        const [result, profile] = await Promise.all([api.consultations.feed(specialty), api.lawyer.profile()]);
         setFeed(result.results);
+        setLawyerProfile(profile);
       } else if (user?.role === "CLIENT") {
         const result = await api.consultations.mine();
         setClientCases(result.results.slice(0, 3));
@@ -49,23 +53,33 @@ export default function HomeScreen() {
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
-  if (user?.role === "ADMIN" || user?.role === "MANAGER") {
-    return (
-      <Screen>
-        <TopWelcome name={user.name} />
-        <Card>
-          <Text size={19} weight="bold">مرحباً بك في مشوري</Text>
-          <Text color={colors.muted}>تابع مؤشرات المنصة وطلبات المحامين والمعاملات من لوحة الإدارة.</Text>
-          <Button title="فتح لوحة الإدارة" onPress={() => router.push("/admin")} />
-          <Button title="تسجيل الخروج" variant="outline" onPress={() => void signOut()} />
-        </Card>
-      </Screen>
-    );
-  }
+  if (user?.role === "LAW_OFFICE") return <LawOfficeDashboard />;
+  if (user?.role === "ADMIN" || user?.role === "MANAGER") return <AdminScreen />;
 
   return (
     <Screen>
       <TopWelcome name={user?.name ?? ""} />
+      {isLawyer ? (
+        <Card style={{ gap: spacing.sm }}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+            <View><Text size={17} weight="bold">إنجازاتك</Text><Text size={12} color={colors.muted}>مستواك {lawyerProfile?.level ?? "مبتدئ"} · خبرة {formatNumber(lawyerProfile?.yearsExperience ?? 0)} سنة</Text></View>
+            <Text size={21} color={colors.gold} weight="bold">★ {Number(lawyerProfile?.ratingAvg ?? 0).toFixed(1)}</Text>
+          </View>
+          <View style={{ flexDirection: "row", justifyContent: "space-around" }}>
+            <Achievement value={lawyerProfile?.completedConsultations ?? 0} label="مكتملة" />
+            <Achievement value={lawyerProfile?.activeConsultations ?? 0} label="نشطة" />
+            <Achievement value={lawyerProfile?.successRate ?? 0} label="نسبة النجاح٪" />
+          </View>
+          <Text size={12} weight="bold">الاستشارات المكتملة آخر ٦ أشهر</Text>
+          <View style={{ height: 94, flexDirection: "row", alignItems: "flex-end", justifyContent: "space-around", gap: 8, paddingHorizontal: 6 }}>
+            {(lawyerProfile?.monthlyCompletions ?? []).map((item) => {
+              const max = Math.max(1, ...(lawyerProfile?.monthlyCompletions ?? []).map((entry) => entry.completed));
+              return <View key={item.month} style={{ alignItems: "center", flex: 1, gap: 3 }}><Text size={10} color={colors.muted}>{formatNumber(item.completed)}</Text><View style={{ width: "100%", maxWidth: 28, height: Math.max(5, (item.completed / max) * 58), backgroundColor: colors.navy, borderRadius: 7 }} /><Text size={9} color={colors.muted}>{item.month.slice(5)}</Text></View>;
+            })}
+          </View>
+        </Card>
+      ) : null}
+
       {isLawyer ? (
         <View style={styles.hero}>
           <Text size={13} color="#E2EAF2">مساحة المحامي</Text>
@@ -106,6 +120,7 @@ export default function HomeScreen() {
               <Text size={20} color={colors.gold}>←</Text>
             </Card>
           </Pressable>
+          <Button title="تصفح خدمات المحامين" variant="outline" onPress={() => router.push("/services/index")} />
           <View style={styles.specialtyHeader}>
             <Text size={17} weight="bold">اختر مجال استشارتك</Text>
             <Text size={12} color={colors.muted}>خبرة قانونية تناسب احتياجك</Text>
@@ -165,6 +180,10 @@ function SpecialtyFilter({ selected, title, onPress }: { selected: boolean; titl
       <Text size={12} color={selected ? colors.surface : colors.ink} weight={selected ? "bold" : "medium"}>{title}</Text>
     </Pressable>
   );
+}
+
+function Achievement({ value, label }: { value: number; label: string }) {
+  return <View style={{ alignItems: "center" }}><Text size={17} weight="bold" color={colors.navy}>{formatNumber(value)}</Text><Text size={10} color={colors.muted}>{label}</Text></View>;
 }
 
 const styles = StyleSheet.create({

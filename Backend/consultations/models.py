@@ -37,6 +37,20 @@ class Consultation(models.Model):
         related_name="lawyer_consultations",
         on_delete=models.PROTECT,
     )
+    requested_lawyer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        related_name="requested_consultations",
+        on_delete=models.SET_NULL,
+    )
+    lawyer_service = models.ForeignKey(
+        "lawyers.LawyerService",
+        null=True,
+        blank=True,
+        related_name="consultations",
+        on_delete=models.SET_NULL,
+    )
     specialty = models.CharField(max_length=20, choices=Specialty.choices, db_index=True)
     title = models.CharField(max_length=200)
     description = EncryptedTextField()
@@ -49,6 +63,7 @@ class Consultation(models.Model):
     locked_at = models.DateTimeField(null=True, blank=True)
     paid_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
+    lawyer_hidden_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:

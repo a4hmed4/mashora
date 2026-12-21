@@ -1,6 +1,8 @@
 from rest_framework.permissions import BasePermission
+from django.core.exceptions import ObjectDoesNotExist
 
 from accounts.models import User
+from rest_framework.exceptions import PermissionDenied
 
 
 class IsRole(BasePermission):
@@ -20,6 +22,10 @@ class IsLawyer(IsRole):
     roles = (User.Role.LAWYER,)
 
 
+class IsLawOffice(IsRole):
+    roles = (User.Role.LAW_OFFICE,)
+
+
 class IsStaffRole(IsRole):
     roles = (User.Role.MANAGER, User.Role.ADMIN)
 
@@ -28,8 +34,61 @@ class IsAdmin(IsRole):
     roles = (User.Role.ADMIN,)
 
 
+def account_is_verified(user):
+    if not user or not user.is_authenticated:
+        return False
+    if user.role in (User.Role.ADMIN, User.Role.MANAGER):
+        return True
+    try:
+        identity = user.identity_profile
+        identity_verified = bool(
+            identity.verified_at
+            and identity.id_front_id
+            and identity.id_back_id
+            and identity.selfie_front_id
+            and identity.selfie_left_id
+            and identity.selfie_right_id
+        )
+    except ObjectDoesNotExist:
+        return False
+    if not (user.phone_verified_at and user.email_verified_at and identity_verified):
+        return False
+    if user.role == User.Role.LAWYER:
+        try:
+            profile = user.lawyer_profile
+            return bool(
+                profile.is_active
+                and profile.review_status == "APPROVED"
+                and profile.bar_card_document_id
+                and profile.bar_card_document.attachment.verified_at
+            )
+        except ObjectDoesNotExist:
+            return False
+    if user.role == User.Role.LAW_OFFICE:
+        try:
+            office = user.law_office
+            return bool(
+                office.is_active
+                and office.is_approved
+                and office.license_document_id
+                and office.license_document.attachment.verified_at
+            )
+        except ObjectDoesNotExist:
+            return False
+    return True
+
+
+def require_verified_account(user):
+    if not account_is_verified(user):
+        raise PermissionDenied("أكمل توثيق الهوية والبريد الإلكتروني لتفعيل الإجراءات. يمكنك تصفح الاستشارات والخدمات حتى ذلك الحين.")
+
+
 class IsClientOrLawyer(IsRole):
     roles = (User.Role.CLIENT, User.Role.LAWYER)
+
+
+class IsClientLawyerOrOffice(IsRole):
+    roles = (User.Role.CLIENT, User.Role.LAWYER, User.Role.LAW_OFFICE)
 
 
 class IsConsultationParticipant(BasePermission):
@@ -46,8 +105,10 @@ def can_access_consultation(user, consultation):
         return False
     if user.role in (User.Role.ADMIN, User.Role.MANAGER):
         return True
-    if consultation.client_id == user.id or consultation.lawyer_id == user.id:
+    if consultation.client_id == user.id:
         return True
+    if consultation.lawyer_id == user.id:
+        return consultation.lawyer_hidden_at is None
     if user.role == User.Role.LAWYER and consultation.status == "AVAILABLE":
         from lawyers.models import LawyerProfile
 

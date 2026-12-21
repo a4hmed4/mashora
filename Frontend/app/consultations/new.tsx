@@ -7,6 +7,7 @@ import { ApiError, api, uploadFile } from "@/api/client";
 import { BackButton, Button, Card, ErrorNotice, Field, Screen, Text, TopBar } from "@/components/ui";
 import type { Specialty } from "@/types/api";
 import { colors, radii, spacing } from "@/theme";
+import { useAuth } from "@/auth/AuthProvider";
 
 const options: { value: Specialty; label: string; glyph: string }[] = [
   { value: "CRIMINAL", label: "الجنائي", glyph: "ج" },
@@ -20,12 +21,13 @@ const options: { value: Specialty; label: string; glyph: string }[] = [
 type PreparedAttachment = { id: number; name: string; kind: "PDF" | "IMAGE" };
 
 export default function CreateConsultationScreen() {
-  const params = useLocalSearchParams<{ specialty?: string }>();
+  const { user } = useAuth();
+  const params = useLocalSearchParams<{ specialty?: string; serviceId?: string; serviceTitle?: string }>();
   const initialSpecialty = options.some((item) => item.value === params.specialty)
     ? (params.specialty as Specialty)
     : null;
   const [specialty, setSpecialty] = useState<Specialty | null>(initialSpecialty);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(params.serviceTitle ? `استشارة حول: ${params.serviceTitle}` : "");
   const [description, setDescription] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -33,7 +35,7 @@ export default function CreateConsultationScreen() {
 
   useEffect(() => {
     if (initialSpecialty) setSpecialty(initialSpecialty);
-  }, [initialSpecialty]);
+  }, [initialSpecialty, params.serviceTitle]);
 
   const chooseAttachments = async () => {
     try {
@@ -67,6 +69,7 @@ export default function CreateConsultationScreen() {
   };
 
   const submit = async () => {
+    if (!user?.isVerified) { router.push("/account/verification"); return; }
     if (!specialty || title.trim().length < 4 || description.trim().length < 10) {
       setError("اختر التخصص واكتب عنواناً ووصفاً واضحين للاستشارة.");
       return;
@@ -79,6 +82,7 @@ export default function CreateConsultationScreen() {
         title: title.trim(),
         description: description.trim(),
         attachmentIds: attachments.map((item) => item.id),
+        ...(params.serviceId ? { lawyerServiceId: Number(params.serviceId) } : {}),
       });
       router.replace({ pathname: "/consultations/[id]", params: { id: consultation.id } });
     } catch (caught) {
@@ -96,6 +100,7 @@ export default function CreateConsultationScreen() {
         <Text size={16} weight="bold">طلبك خاص وآمن</Text>
         <Text color={colors.muted}>لن يظهر وصف قضيتك إلا للمحامي الذي يقبل الاستشارة والأشخاص المخولين.</Text>
       </Card>
+      {params.serviceTitle ? <Card style={{ borderColor: colors.gold, backgroundColor: colors.goldSoft }}><Text weight="bold">الخدمة المختارة: {params.serviceTitle}</Text><Text size={12} color={colors.muted}>سيصل طلبك إلى المحامي مقدم هذه الخدمة.</Text></Card> : null}
       <View style={styles.fieldGroup}>
         <Text weight="bold">اختر التخصص القانوني</Text>
         <View style={styles.specialties}>

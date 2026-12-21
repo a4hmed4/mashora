@@ -1,4 +1,5 @@
 from celery import shared_task
+from django.core.cache import cache
 from django.utils import timezone
 
 from .models import Consultation
@@ -8,6 +9,7 @@ from .services import transition
 @shared_task
 def process_deadlines():
     now = timezone.now()
+    cache.set("mashora:ops:celery-beat-last-run", now.timestamp(), timeout=180)
     from notifications.services import notify_consultation_parties
 
     for c in (

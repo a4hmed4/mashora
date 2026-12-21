@@ -5,6 +5,25 @@ from django.conf import settings
 from django.db import migrations, models
 
 
+class AddFieldIfMissing(migrations.AddField):
+    """Apply this field to databases where earlier manual setup added only some columns."""
+
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        model = to_state.apps.get_model(app_label, self.model_name)
+        with schema_editor.connection.cursor() as cursor:
+            existing_columns = {
+                column.name
+                for column in schema_editor.connection.introspection.get_table_description(
+                    cursor, model._meta.db_table
+                )
+            }
+        field = model._meta.get_field(self.name)
+        if field.column in existing_columns:
+            return
+        from_model = from_state.apps.get_model(app_label, self.model_name)
+        schema_editor.add_field(from_model, field)
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -12,22 +31,22 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.AddField(
+        AddFieldIfMissing(
             model_name='identityprofile',
             name='verified_at',
             field=models.DateTimeField(blank=True, null=True),
         ),
-        migrations.AddField(
+        AddFieldIfMissing(
             model_name='identityprofile',
             name='verified_by',
             field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='verified_identity_profiles', to=settings.AUTH_USER_MODEL),
         ),
-        migrations.AddField(
+        AddFieldIfMissing(
             model_name='user',
             name='email_verified_at',
             field=models.DateTimeField(blank=True, null=True),
         ),
-        migrations.AddField(
+        AddFieldIfMissing(
             model_name='user',
             name='phone_verified_at',
             field=models.DateTimeField(blank=True, null=True),
