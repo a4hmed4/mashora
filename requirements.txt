@@ -1,0 +1,3 @@
+# Vercel builds the Django application from the repository root.
+# Keep the canonical dependency list in Backend/requirements.txt.
+-r Backend/requirements.txt
