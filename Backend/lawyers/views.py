@@ -3,7 +3,7 @@ from datetime import date
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Avg, Count, Q, Sum
+from django.db.models import Avg, Count, F, Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
@@ -14,11 +14,11 @@ from rest_framework.views import APIView
 from chat.models import Message
 from consultations.models import Consultation, Rating
 from consultations.serializers import AcceptSerializer, ConsultationSerializer, LawyerFeedSerializer
-from consultations.services import accept_consultation, transition
+from consultations.services import accept_consultation, accept_office_owner_consultation, transition
 from core.exceptions import Conflict
 from core.models import AuditLog
 from core.pagination import DefaultCursorPagination
-from core.permissions import IsLawyer, IsLawOffice, require_verified_account
+from core.permissions import IsLawyer, IsLawOffice, IsVerifiedAccount, IsVerifiedLawyer, IsVerifiedLawOffice, require_verified_account
 
 from .models import (
     LawyerEarning,
@@ -28,6 +28,9 @@ from .models import (
     OfficeEarning,
     OfficeWithdrawalRequest,
     WithdrawalRequest,
+    LawyerServiceView,
+    PayoutProfile,
+    LawyerCalendarEvent,
 )
 from .serializers import (
     LawyerEarningSerializer,
@@ -39,7 +42,67 @@ from .serializers import (
     LawyerFinanceSummarySerializer,
     RatingSummarySerializer,
     WithdrawalRequestSerializer,
+    PayoutProfileSerializer,
+    LawyerCalendarEventSerializer,
 )
+
+
+class LawyerCalendarView(APIView):
+    permission_classes = [IsVerifiedLawyer]
+
+    def get(self, request):
+        queryset = LawyerCalendarEvent.objects.filter(lawyer=request.user)
+        return Response(LawyerCalendarEventSerializer(queryset, many=True).data)
+
+    def post(self, request):
+        serializer = LawyerCalendarEventSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        event = serializer.save(lawyer=request.user)
+        return Response(LawyerCalendarEventSerializer(event).data, status=201)
+
+
+class LawyerCalendarEventDetail(APIView):
+    permission_classes = [IsVerifiedLawyer]
+
+    def get_object(self, request, pk):
+        return get_object_or_404(LawyerCalendarEvent, pk=pk, lawyer=request.user)
+
+    def patch(self, request, pk):
+        event = self.get_object(request, pk)
+        serializer = LawyerCalendarEventSerializer(event, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        return Response(LawyerCalendarEventSerializer(serializer.save()).data)
+
+    def delete(self, request, pk):
+        event = self.get_object(request, pk)
+        event.delete()
+        return Response(status=204)
+
+
+class PayoutDetailsView(APIView):
+    from rest_framework.permissions import IsAuthenticated
+    permission_classes = [IsAuthenticated]
+
+    def _allowed(self, request):
+        return request.user.role in ("LAWYER", "LAW_OFFICE")
+
+    def get(self, request):
+        if not self._allowed(request):
+            return Response({"error": {"message": "بيانات التحويل متاحة للمحامي والمكتب فقط."}}, status=403)
+        profile = PayoutProfile.objects.filter(user=request.user).first()
+        return Response(PayoutProfileSerializer(profile).data if profile else None)
+
+    def put(self, request):
+        if not self._allowed(request):
+            return Response({"error": {"message": "بيانات التحويل متاحة للمحامي والمكتب فقط."}}, status=403)
+        serializer = PayoutProfileSerializer(PayoutProfile.objects.filter(user=request.user).first(), data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        values = dict(serializer.validated_data)
+        values.pop("cvv", None)
+        values.update({"confirmed_by_user": True, "confirmed_at": timezone.now()})
+        profile, _ = PayoutProfile.objects.update_or_create(user=request.user, defaults=values)
+        AuditLog.objects.create(actor=request.user, action="payout_profile.updated", object_type="PayoutProfile", object_id=str(profile.pk))
+        return Response(PayoutProfileSerializer(profile).data)
 
 
 def _response_speed_minutes(lawyer):
@@ -156,6 +219,10 @@ class OfficeLawyerFeed(ListAPIView):
     def get_queryset(self):
         require_verified_account(self.request.user)
         office = get_object_or_404(LawOffice, owner=self.request.user, is_active=True, is_approved=True)
+        if str(self.kwargs["lawyer_id"]) == str(self.request.user.pk):
+            queryset = Consultation.objects.filter(status=Consultation.Status.AVAILABLE)
+            specialty = self.request.query_params.get("specialty")
+            return queryset.filter(specialty=specialty) if specialty else queryset
         profile = get_object_or_404(
             LawyerProfile.objects.select_related("user"), user_id=self.kwargs["lawyer_id"],
             office=office, is_active=True, review_status=LawyerProfile.ReviewStatus.APPROVED,
@@ -176,6 +243,10 @@ class OfficeLawyerConsultations(ListAPIView):
     def get_queryset(self):
         require_verified_account(self.request.user)
         office = get_object_or_404(LawOffice, owner=self.request.user, is_active=True, is_approved=True)
+        if str(self.kwargs["lawyer_id"]) == str(self.request.user.pk):
+            queryset = Consultation.objects.filter(lawyer=self.request.user, lawyer_hidden_at__isnull=True)
+            status_value = self.request.query_params.get("status")
+            return queryset.filter(status=status_value) if status_value else queryset
         profile = get_object_or_404(
             LawyerProfile, user_id=self.kwargs["lawyer_id"], office=office,
             is_active=True, review_status=LawyerProfile.ReviewStatus.APPROVED,
@@ -192,18 +263,20 @@ class OfficeLawyerAccept(APIView):
     def post(self, request, lawyer_id, pk):
         require_verified_account(request.user)
         office = get_object_or_404(LawOffice, owner=request.user, is_active=True, is_approved=True)
-        profile = get_object_or_404(
+        owner_mode = str(lawyer_id) == str(request.user.pk)
+        profile = None if owner_mode else get_object_or_404(
             LawyerProfile.objects.select_related("user"), user_id=lawyer_id, office=office,
             is_active=True, review_status=LawyerProfile.ReviewStatus.APPROVED,
         )
-        require_verified_account(profile.user)
+        if profile:
+            require_verified_account(profile.user)
         serializer = AcceptSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        consultation = accept_consultation(pk, profile.user, serializer.validated_data["price"])
+        consultation = accept_office_owner_consultation(pk, request.user, serializer.validated_data["price"]) if owner_mode else accept_consultation(pk, profile.user, serializer.validated_data["price"])
         AuditLog.objects.create(
             actor=request.user, action="law_office.lawyer.consultation.accepted",
             object_type="Consultation", object_id=str(consultation.pk),
-            metadata={"lawyerId": str(profile.user_id)},
+            metadata={"lawyerId": str(request.user.pk if owner_mode else profile.user_id), "ownerMode": owner_mode},
         )
         return Response(ConsultationSerializer(consultation).data)
 
@@ -214,24 +287,26 @@ class OfficeLawyerComplete(APIView):
     def post(self, request, lawyer_id, pk):
         require_verified_account(request.user)
         office = get_object_or_404(LawOffice, owner=request.user, is_active=True, is_approved=True)
-        profile = get_object_or_404(
+        owner_mode = str(lawyer_id) == str(request.user.pk)
+        profile = None if owner_mode else get_object_or_404(
             LawyerProfile, user_id=lawyer_id, office=office, is_active=True,
             review_status=LawyerProfile.ReviewStatus.APPROVED,
         )
-        require_verified_account(profile.user)
-        consultation = get_object_or_404(Consultation, pk=pk, lawyer=profile.user, lawyer_hidden_at__isnull=True)
+        if profile:
+            require_verified_account(profile.user)
+        consultation = get_object_or_404(Consultation, pk=pk, lawyer=request.user if owner_mode else profile.user, lawyer_hidden_at__isnull=True)
         if consultation.status != Consultation.Status.ACTIVE:
             raise Conflict("لا يمكن إكمال استشارة غير نشطة")
         consultation = transition(consultation, Consultation.Status.COMPLETED, request.user)
         AuditLog.objects.create(
             actor=request.user, action="law_office.lawyer.consultation.completed",
             object_type="Consultation", object_id=str(consultation.pk),
-            metadata={"lawyerId": str(profile.user_id)},
+            metadata={"lawyerId": str(request.user.pk if owner_mode else profile.user_id), "ownerMode": owner_mode},
         )
         return Response(ConsultationSerializer(consultation).data)
 
 class LawyerProfileConsultations(ListAPIView):
-    permission_classes = [IsLawyer]
+    permission_classes = [IsVerifiedLawyer]
     from consultations.serializers import ConsultationSerializer
 
     serializer_class = ConsultationSerializer
@@ -251,7 +326,7 @@ class LawyerProfileConsultations(ListAPIView):
 
 
 class LawyerServiceManagement(APIView):
-    permission_classes = [IsLawyer]
+    permission_classes = [IsVerifiedLawyer]
 
     def get(self, request):
         services = LawyerService.objects.filter(lawyer=request.user)
@@ -272,7 +347,7 @@ class LawyerServiceManagement(APIView):
 
 
 class LawyerServiceManagementDetail(APIView):
-    permission_classes = [IsLawyer]
+    permission_classes = [IsVerifiedLawyer]
 
     def patch(self, request, pk):
         require_verified_account(request.user)
@@ -296,28 +371,72 @@ class LawyerServiceManagementDetail(APIView):
         return Response(status=204)
 
 
+class OfficeServiceManagement(APIView):
+    permission_classes = [IsVerifiedLawOffice]
+
+    def get(self, request):
+        return Response(LawyerServiceSerializer(LawyerService.objects.filter(lawyer=request.user), many=True).data)
+
+    def post(self, request):
+        require_verified_account(request.user)
+        office = get_object_or_404(LawOffice, owner=request.user)
+        if not office.is_active or not office.is_approved:
+            raise PermissionDenied("يجب اعتماد المكتب قبل نشر الخدمات")
+        serializer = LawyerServiceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        service = serializer.save(lawyer=request.user)
+        AuditLog.objects.create(actor=request.user, action="law_office.service.created", object_type="LawyerService", object_id=str(service.pk))
+        return Response(LawyerServiceSerializer(service).data, status=201)
+
+
+class OfficeServiceManagementDetail(APIView):
+    permission_classes = [IsVerifiedLawOffice]
+
+    def patch(self, request, pk):
+        require_verified_account(request.user)
+        service = get_object_or_404(LawyerService, pk=pk, lawyer=request.user)
+        serializer = LawyerServiceSerializer(service, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save(moderation_status=LawyerService.ModerationStatus.PENDING, rejection_reason="", moderated_at=None, moderated_by=None)
+        return Response(serializer.data)
+
+    def delete(self, request, pk):
+        require_verified_account(request.user)
+        service = get_object_or_404(LawyerService, pk=pk, lawyer=request.user)
+        service.is_active = False
+        service.save(update_fields=("is_active", "updated_at"))
+        return Response(status=204)
+
+
 def public_service_queryset():
     return LawyerService.objects.filter(
             is_active=True,
-            lawyer__is_active=True,
-            lawyer__lawyer_profile__is_active=True,
-            lawyer__lawyer_profile__review_status=LawyerProfile.ReviewStatus.APPROVED,
+            moderation_status=LawyerService.ModerationStatus.APPROVED,
         ).filter(
-            Q(lawyer__lawyer_profile__office__isnull=True)
-            | Q(lawyer__lawyer_profile__office__is_active=True, lawyer__lawyer_profile__office__is_approved=True)
+            Q(lawyer__role="LAWYER", lawyer__is_active=True, lawyer__lawyer_profile__is_active=True, lawyer__lawyer_profile__review_status=LawyerProfile.ReviewStatus.APPROVED)
+            | Q(lawyer__role="LAW_OFFICE", lawyer__law_office__is_active=True, lawyer__law_office__is_approved=True)
         )
 
 
 class PublicLawyerServices(ListAPIView):
+    permission_classes = [IsVerifiedAccount]
     serializer_class = LawyerServiceSerializer
 
     def get_queryset(self):
         queryset = public_service_queryset()
         specialty = self.request.query_params.get("specialty")
-        return queryset.filter(specialty=specialty) if specialty else queryset
+        provider = self.request.query_params.get("provider")
+        if specialty:
+            queryset = queryset.filter(Q(specialties__contains=[specialty]) | Q(specialty=specialty))
+        if provider == "OFFICE":
+            queryset = queryset.filter(lawyer__role="LAW_OFFICE")
+        elif provider == "LAWYER":
+            queryset = queryset.filter(lawyer__role="LAWYER")
+        return queryset
 
 
 class PublicLawyerServiceDetail(APIView):
+    permission_classes = [IsVerifiedAccount]
     def get(self, request, pk):
         service = public_service_queryset().filter(pk=pk).first()
         if service is None and request.user.is_authenticated:
@@ -326,7 +445,32 @@ class PublicLawyerServiceDetail(APIView):
             ).first()
         if service is None:
             raise NotFound("الخدمة غير متاحة أو لم تعد منشورة.")
+        if request.user.is_authenticated:
+            _, created = LawyerServiceView.objects.get_or_create(service=service, user=request.user)
+            if created:
+                LawyerService.objects.filter(pk=service.pk).update(view_count=F("view_count") + 1)
+                service.refresh_from_db(fields=("view_count",))
         return Response(LawyerServiceSerializer(service).data)
+
+
+def _filter_finance_period(earnings, withdrawals, request):
+    year = request.query_params.get("year")
+    month = request.query_params.get("month")
+    date_from = request.query_params.get("from")
+    date_to = request.query_params.get("to")
+    if year and year.isdigit():
+        earnings = earnings.filter(created_at__year=int(year))
+        withdrawals = withdrawals.filter(created_at__year=int(year))
+    if month and month.isdigit() and 1 <= int(month) <= 12:
+        earnings = earnings.filter(created_at__month=int(month))
+        withdrawals = withdrawals.filter(created_at__month=int(month))
+    if date_from:
+        earnings = earnings.filter(created_at__date__gte=date_from)
+        withdrawals = withdrawals.filter(created_at__date__gte=date_from)
+    if date_to:
+        earnings = earnings.filter(created_at__date__lte=date_to)
+        withdrawals = withdrawals.filter(created_at__date__lte=date_to)
+    return earnings, withdrawals
 
 
 class LawyerEarningsView(APIView):
@@ -336,6 +480,7 @@ class LawyerEarningsView(APIView):
         report_mode = request.query_params.get("report") == "1"
         earnings = LawyerEarning.objects.filter(lawyer=request.user)
         withdrawals = WithdrawalRequest.objects.filter(lawyer=request.user)
+        earnings, withdrawals = _filter_finance_period(earnings, withdrawals, request)
         totals = earnings.exclude(status=LawyerEarning.Status.REVERSED).aggregate(
             gross=Sum("gross_amount"),
             commission=Sum("commission_amount"),
@@ -423,6 +568,7 @@ class OfficeEarningsView(APIView):
         office = get_object_or_404(LawOffice, owner=request.user)
         earnings = OfficeEarning.objects.filter(office=office)
         withdrawals = OfficeWithdrawalRequest.objects.filter(office=office)
+        earnings, withdrawals = _filter_finance_period(earnings, withdrawals, request)
         totals = earnings.exclude(status=OfficeEarning.Status.REVERSED).aggregate(
             gross=Sum("gross_amount"), commission=Sum("platform_commission"), amount=Sum("office_amount")
         )

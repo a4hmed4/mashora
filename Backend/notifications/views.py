@@ -1,4 +1,5 @@
 from drf_spectacular.utils import extend_schema
+from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.generics import ListAPIView
 from rest_framework.response import Response
@@ -61,3 +62,14 @@ class Device(APIView):
             token=token, defaults={"user": request.user, "platform": platform}
         )
         return Response({"registered": True}, status=201)
+
+
+class NotificationUnreadCount(APIView):
+    def get(self, request):
+        return Response({"count": Notification.objects.filter(user=request.user, read_at__isnull=True).count()})
+
+
+class NotificationReadAll(APIView):
+    def post(self, request):
+        Notification.objects.filter(user=request.user, read_at__isnull=True).update(read_at=timezone.now())
+        return Response({"marked": True})

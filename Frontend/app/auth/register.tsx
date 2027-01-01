@@ -4,13 +4,13 @@ import { useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 import { useAuth } from "@/auth/AuthProvider";
-import { api, ApiError, uploadFile } from "@/api/client";
+import { api, ApiError, getLocalFileSize } from "@/api/client";
 import type { RegistrationInput, Specialty } from "@/types/api";
 import { Button, Card, ErrorNotice, Field, Screen, Text, TopBar } from "@/components/ui";
 import { colors, radii, spacing } from "@/theme";
 import { EgyptAddressFields } from "@/components/egypt-address-fields";
 
-type AccountType = RegistrationInput["accountType"];
+type AccountType = Exclude<RegistrationInput["accountType"], "LAW_OFFICE">;
 type UploadSlot = "identityFrontAttachmentId" | "identityBackAttachmentId" | "selfieFrontAttachmentId" | "selfieLeftAttachmentId" | "selfieRightAttachmentId" | "barCardAttachmentId" | "officeLicenseAttachmentId";
 type FormState = {
   name: string;
@@ -18,9 +18,11 @@ type FormState = {
   address: string;
   specialties: Specialty[];
   barNumber: string;
+  barRegistrationDate: string;
   practiceAddress: string;
   yearsExperience: string;
   isFreelance: boolean;
+  officeName: string;
   officeRegistrationNumber: string;
   legalName: string;
   registrationNumber: string;
@@ -38,18 +40,20 @@ const specialtyLabels: Record<Specialty, string> = {
 };
 
 export default function RegisterScreen() {
-  const params = useLocalSearchParams<{ privacyAccepted?: string }>();
+  const params = useLocalSearchParams<{ privacyAccepted?: string; accountType?: AccountType }>();
   const { user, updateUser } = useAuth();
-  const [accountType, setAccountType] = useState<AccountType>("CLIENT");
+  const [accountType, setAccountType] = useState<AccountType>(params.accountType ?? "CLIENT");
   const [form, setForm] = useState<FormState>({
     name: user?.name ?? "",
     nationalId: "",
     address: "",
     specialties: [],
     barNumber: "",
+    barRegistrationDate: "",
     practiceAddress: "",
     yearsExperience: "0",
     isFreelance: true,
+    officeName: "",
     officeRegistrationNumber: "",
     legalName: "",
     registrationNumber: "",
@@ -83,24 +87,19 @@ export default function RegisterScreen() {
       if (result.canceled || !result.assets?.[0]) return;
       const asset = result.assets[0];
       const mimeType = asset.mimeType ?? "image/jpeg";
-      const fileSize = asset.fileSize ?? (await fetch(asset.uri).then((response) => response.blob())).size;
+      const fileSize = await getLocalFileSize(asset.uri, asset.fileSize);
       if (!fileSize || fileSize > 10 * 1024 * 1024 || !["image/jpeg", "image/png"].includes(mimeType)) {
         setError("ارفع صورة JPG أو PNG لا يتجاوز حجمها 10 ميجابايت.");
         return;
       }
-      const presigned = await api.uploads.presign({
-        kind: "IMAGE",
-        fileName: asset.fileName ?? `${slot}.jpg`,
-        mimeType,
-        sizeBytes: fileSize,
-      });
-      await uploadFile(asset.uri, presigned.uploadUrl, mimeType, asset.file);
-      await api.uploads.confirm(presigned.attachmentId);
-      setDocuments((current) => ({ ...current, [slot]: presigned.attachmentId }));
+      const { attachmentId } = await api.uploads.directUpload(
+        asset.uri, asset.fileName ?? `${slot}.jpg`, mimeType, "IMAGE", "VERIFICATION"
+      );
+      setDocuments((current) => ({ ...current, [slot]: attachmentId }));
       setNotice(`تم رفع ${label} بأمان.`);
       if (slot === "identityFrontAttachmentId" || slot === "identityBackAttachmentId") {
         try {
-          const scanned = await api.auth.scanIdentity(presigned.attachmentId);
+          const scanned = await api.auth.scanIdentity(attachmentId);
           setForm((current) => ({
             ...current,
             name: scanned.name || current.name,
@@ -135,7 +134,6 @@ export default function RegisterScreen() {
   const submit = async () => {
     const requiredDocuments: UploadSlot[] = ["identityFrontAttachmentId", "identityBackAttachmentId", "selfieFrontAttachmentId", "selfieLeftAttachmentId", "selfieRightAttachmentId"];
     if (accountType === "LAWYER") requiredDocuments.push("barCardAttachmentId");
-    if (accountType === "LAW_OFFICE") requiredDocuments.push("officeLicenseAttachmentId");
     if (requiredDocuments.some((slot) => !documents[slot])) {
       setError("أكمل صور وجهي البطاقة وصور الوجه الثلاثة قبل التسجيل، وأرفق مستند المهنة عند الحاجة.");
       return;
@@ -159,28 +157,19 @@ export default function RegisterScreen() {
           ? {
               specialties: form.specialties,
               barNumber: form.barNumber.trim(),
+              barRegistrationDate: form.barRegistrationDate,
               yearsExperience: Number(form.yearsExperience),
               practiceAddress: workSameAsHome ? `${governorate}، ${city}، ${form.address.trim()}` : `${officeGovernorate}، ${officeCity}، ${form.practiceAddress.trim()}`,
               barCardAttachmentId: documents.barCardAttachmentId,
-              isFreelance: form.isFreelance,
-              ...(!form.isFreelance ? { officeRegistrationNumber: form.officeRegistrationNumber.trim() } : {}),
-            }
-          : {}),
-        ...(accountType === "LAW_OFFICE"
-          ? {
-              legalName: form.legalName.trim(),
-              registrationNumber: form.registrationNumber.trim(),
-              officePhone: form.officePhone.trim(),
-              officeAddress: `${officeGovernorate}، ${officeCity}، ${form.officeAddress.trim()}`,
-              officeLicenseAttachmentId: documents.officeLicenseAttachmentId,
+              isFreelance: true,
             }
           : {}),
       };
       const result = await api.auth.registerAccount(input);
       await updateUser(await api.auth.me());
       setNotice(result.message);
-      if (accountType === "LAW_OFFICE") router.replace("/law-office");
       if (accountType === "LAWYER") router.replace("/auth/pending");
+      if (accountType === "CLIENT") router.replace("/(tabs)");
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : "تعذر إرسال طلب التسجيل.");
     } finally {
@@ -190,14 +179,13 @@ export default function RegisterScreen() {
 
   return (
     <Screen>
-      <TopBar title="إنشاء حساب" subtitle="بياناتك ومستنداتك محفوظة بشكل خاص ومشفر" />
+      <TopBar title={accountType === "CLIENT" ? "إنشاء حساب عميل" : "إنشاء حساب محامٍ"} subtitle="أدخل البيانات الخاصة بنوع الحساب المختار" />
       <Card>
         <Text size={17} weight="bold">نوع الحساب</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.xs, marginTop: spacing.sm }}>
           {([
             ["CLIENT", "عميل"],
             ["LAWYER", "محامٍ"],
-            ["LAW_OFFICE", "مكتب محاماة"],
           ] as [AccountType, string][]).map(([value, label]) => (
             <Pressable
               key={value}
@@ -238,6 +226,7 @@ export default function RegisterScreen() {
         <Card>
           <Text size={17} weight="bold">بيانات المحامي</Text>
           <Field label="رقم كارنيه النقابة" value={form.barNumber} onChangeText={(v) => set("barNumber", v)} />
+          <Field label="تاريخ القيد بالنقابة" value={form.barRegistrationDate} onChangeText={(v) => set("barRegistrationDate", v)} placeholder="YYYY-MM-DD" />
           <Field label="سنوات الخبرة القانونية" value={form.yearsExperience} onChangeText={(v) => set("yearsExperience", v.replace(/\D/g, ""))} keyboardType="number-pad" maxLength={2} />
           <Button title="تصوير كارنيه النقابة بالكاميرا" variant="outline" loading={busySlot === "barCardAttachmentId"} onPress={() => void uploadDocument("barCardAttachmentId", "كارنيه النقابة")} />
           <Text weight="bold">التخصصات</Text>
@@ -248,27 +237,11 @@ export default function RegisterScreen() {
               </Pressable>
             ))}
           </View>
-          <View style={{ flexDirection: "row", gap: spacing.sm }}>
-            <Button title="محامٍ حر" variant={form.isFreelance ? "primary" : "outline"} onPress={() => set("isFreelance", true)} />
-            <Button title="تابع لمكتب" variant={!form.isFreelance ? "primary" : "outline"} onPress={() => set("isFreelance", false)} />
-          </View>
-          {!form.isFreelance ? <Field label="رقم تسجيل المكتب" value={form.officeRegistrationNumber} onChangeText={(v) => set("officeRegistrationNumber", v)} /> : null}
-          {form.isFreelance ? <><Pressable onPress={() => setWorkSameAsHome(!workSameAsHome)} style={{ paddingVertical: 10 }}><Text color={colors.navy} weight="bold">{workSameAsHome ? "☑" : "□"} مقر العمل هو محل الإقامة</Text></Pressable>{!workSameAsHome ? <EgyptAddressFields governorate={officeGovernorate} city={officeCity} details={form.practiceAddress} onGovernorate={setOfficeGovernorate} onCity={setOfficeCity} onDetails={(v) => set("practiceAddress", v)} /> : null}</> : <Text size={12} color={colors.muted}>عنوان مقر العمل هو عنوان المكتب المسجل.</Text>}
-          <Text size={12} color={colors.muted}>المحامي الحر ينتظر اعتماد الإدارة. والمحامي التابع لمكتب ينتظر تفعيل المكتب لحسابه.</Text>
+          <Pressable onPress={() => setWorkSameAsHome(!workSameAsHome)} style={{ paddingVertical: 10 }}><Text color={colors.navy} weight="bold">{workSameAsHome ? "☑" : "□"} مقر العمل هو محل الإقامة</Text></Pressable>{!workSameAsHome ? <EgyptAddressFields governorate={officeGovernorate} city={officeCity} details={form.practiceAddress} onGovernorate={setOfficeGovernorate} onCity={setOfficeCity} onDetails={(v) => set("practiceAddress", v)} /> : null}
+          <Text size={12} color={colors.muted}>التسجيل متاح حاليًا للمحامي الحر فقط.</Text>
         </Card>
       ) : null}
 
-      {accountType === "LAW_OFFICE" ? (
-        <Card>
-          <Text size={17} weight="bold">بيانات مكتب المحاماة</Text>
-          <Field label="الاسم الرسمي للمكتب" value={form.legalName} onChangeText={(v) => set("legalName", v)} />
-          <Field label="رقم تسجيل المكتب" value={form.registrationNumber} onChangeText={(v) => set("registrationNumber", v)} />
-          <Field label="هاتف المكتب" value={form.officePhone} onChangeText={(v) => set("officePhone", v)} keyboardType="phone-pad" maxLength={11} />
-          <EgyptAddressFields governorate={officeGovernorate} city={officeCity} details={form.officeAddress} onGovernorate={setOfficeGovernorate} onCity={setOfficeCity} onDetails={(v) => set("officeAddress", v)} />
-          <Button title="تصوير مستند تسجيل المكتب بالكاميرا" variant="outline" loading={busySlot === "officeLicenseAttachmentId"} onPress={() => void uploadDocument("officeLicenseAttachmentId", "مستند المكتب")} />
-          <Text size={12} color={colors.muted}>سيظل حساب المكتب بانتظار اعتماد الإدارة قبل تفعيل المحامين التابعين له.</Text>
-        </Card>
-      ) : null}
 
       {error ? <ErrorNotice message={error} /> : null}
       {notice ? <Text color={colors.green} weight="bold">{notice}</Text> : null}

@@ -6,7 +6,7 @@ import { Button, Card, EmptyState, ErrorNotice, Field, Screen, Text, TopBar } fr
 import { colors } from "@/theme";
 
 export default function OfficeLawyerWorkspace() {
-  const { id, name } = useLocalSearchParams<{ id: string; name?: string }>();
+  const { id, name, ownerName } = useLocalSearchParams<{ id: string; name?: string; ownerName?: string }>();
   const [items, setItems] = useState<Consultation[]>([]);
   const [tab, setTab] = useState<"AVAILABLE" | "ACTIVE">("AVAILABLE");
   const [price, setPrice] = useState("1000");
@@ -37,7 +37,7 @@ export default function OfficeLawyerWorkspace() {
     finally { setBusy(""); }
   };
   return <Screen>
-    <TopBar title={`مهام ${name ?? "المحامي"}`} subtitle="يعمل صاحب المكتب بتفويض واضح مع بقاء حساب المكتب هو الجلسة المسجلة." />
+    <TopBar title={`وضع المحامي · ${ownerName ?? "صاحب المكتب"}`} subtitle={`المحامي المسؤول: ${name ?? "غير محدد"}`} />
     <Button title="← العودة إلى حساب المكتب" variant="outline" onPress={() => router.replace("/law-office")} />
     {error ? <ErrorNotice message={error} /> : null}
     <Card><Text size={13} color={colors.muted}>كل قبول أو إكمال يُسجل باسم صاحب المكتب مع المحامي المختار في سجل التدقيق.</Text></Card>

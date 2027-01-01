@@ -11,11 +11,20 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from consultations.models import Attachment, Consultation
-from core.permissions import require_verified_account
+from core.permissions import account_is_verified, require_verified_account
 from core.pagination import DefaultCursorPagination
 
-from .models import ConversationReadState, Message
-from .serializers import MessagePageSerializer, MessageSerializer, SendMessageSerializer
+from .models import ConversationReadState, Message, ProfessionalConversation, ProfessionalMessage
+from .serializers import (
+    MessagePageSerializer,
+    MessageSerializer,
+    ProfessionalConversationCreateSerializer,
+    ProfessionalConversationSerializer,
+    ProfessionalMessageCreateSerializer,
+    ProfessionalMessageSerializer,
+    SendMessageSerializer,
+)
+from accounts.models import User
 from lawyers.models import LawOffice, LawyerProfile
 
 
@@ -38,6 +47,8 @@ def acting_chat_user(request, consultation):
         raise PermissionDenied("تفويض المحامي متاح لصاحب المكتب فقط")
     require_verified_account(actor)
     office = get_object_or_404(LawOffice, owner=actor, is_active=True, is_approved=True)
+    if lawyer_id == str(actor.pk) and consultation.lawyer_id == actor.pk:
+        return actor
     profile = get_object_or_404(
         LawyerProfile.objects.select_related("user"), user_id=lawyer_id, office=office,
         is_active=True, review_status=LawyerProfile.ReviewStatus.APPROVED,
@@ -107,7 +118,7 @@ class MessageCreate(APIView):
                     uploader=request.user,
                     verified_at__isnull=False,
                 )
-                kind = {"VOICE": "VOICE", "PDF": "FILE", "IMAGE": "FILE"}[attachment.kind]
+                kind = {"VOICE": "VOICE"}.get(attachment.kind, "FILE")
             m = Message.objects.create(
                 consultation=c,
                 sender=sender,
@@ -121,7 +132,9 @@ class MessageCreate(APIView):
             if attachment:
                 attachment.consultation = c
                 attachment.message = m
-                attachment.save(update_fields=["consultation", "message"])
+                if attachment.kind == Attachment.Kind.VOICE and d.get("voice_duration") is not None:
+                    attachment.duration_sec = d["voice_duration"]
+                attachment.save(update_fields=["consultation", "message", "duration_sec"])
             if sender.pk != request.user.pk:
                 from core.models import AuditLog
                 AuditLog.objects.create(
@@ -164,6 +177,9 @@ class MessageEndpoint(MessageCreate):
         ConversationReadState.objects.update_or_create(
             consultation=c, user=reader, defaults={"read_at": timezone.now()}
         )
+        Message.objects.filter(consultation=c).exclude(sender_id=reader.pk).filter(
+            read_at__isnull=True
+        ).update(delivered_at=timezone.now(), read_at=timezone.now())
         paginator = DefaultCursorPagination()
         page = paginator.paginate_queryset(
             Message.objects.filter(consultation=c)
@@ -173,3 +189,146 @@ class MessageEndpoint(MessageCreate):
             view=self,
         )
         return paginator.get_paginated_response(MessageSerializer(page, many=True).data)
+
+
+def professional_participant(user):
+    if user.role != User.Role.LAWYER:
+        raise PermissionDenied("التواصل المهني متاح للمحامين المستقلين فقط")
+    require_verified_account(user)
+
+
+def professional_pair(first, second):
+    return (first, second) if str(first.pk) < str(second.pk) else (second, first)
+
+
+class ProfessionalDirectory(APIView):
+    def get(self, request):
+        professional_participant(request.user)
+        query = request.query_params.get("q", "").strip()
+        specialty = request.query_params.get("specialty", "").strip()
+        governorate = request.query_params.get("governorate", "").strip().casefold()
+        city = request.query_params.get("city", "").strip().casefold()
+        try:
+            latitude = float(request.query_params.get("latitude")) if request.query_params.get("latitude") else None
+            longitude = float(request.query_params.get("longitude")) if request.query_params.get("longitude") else None
+        except ValueError:
+            latitude = longitude = None
+        users = User.objects.filter(
+            role=User.Role.LAWYER,
+            is_active=True,
+            lawyer_profile__isnull=False,
+            lawyer_profile__is_active=True,
+            lawyer_profile__review_status=LawyerProfile.ReviewStatus.APPROVED,
+        ).exclude(pk=request.user.pk).select_related("lawyer_profile", "identity_profile").order_by("date_joined")
+        users = [user for user in users if account_is_verified(user)]
+        if specialty:
+            users = [user for user in users if specialty in (getattr(user.lawyer_profile, "specialties", []) or [])]
+        if query:
+            normalized_query = query.casefold()
+            users = [
+                user for user in users
+                if normalized_query in (user.name or "").casefold()
+                or normalized_query in (user.phone or "").casefold()
+            ][:50]
+        else:
+            users = list(users[:50])
+        results = []
+        for user in users:
+            location = ""
+            specialties = []
+            profile = getattr(user, "lawyer_profile", None)
+            specialties = profile.specialties if profile else []
+            identity = getattr(user, "identity_profile", None)
+            raw_address = str(identity.address or "") if identity else ""
+            location = "، ".join(part.strip() for part in raw_address.split("،")[:2] if part.strip())
+            location_parts = [part.strip() for part in raw_address.split("،") if part.strip()]
+            if governorate and not any(governorate in part.casefold() for part in location_parts[:1]):
+                continue
+            if city and not any(city in part.casefold() for part in location_parts[:2]):
+                continue
+            if latitude is not None and longitude is not None and profile.latitude is not None and profile.longitude is not None:
+                distance = ((float(profile.latitude) - latitude) ** 2 + (float(profile.longitude) - longitude) ** 2) ** 0.5
+                if distance > 0.5:
+                    continue
+            results.append({
+                "id": str(user.pk),
+                "name": user.name,
+                "role": user.role,
+                "location": location,
+                "specialties": specialties,
+                "verified": True,
+            })
+        return Response(results)
+
+
+class ProfessionalConversationList(APIView):
+    def get(self, request):
+        professional_participant(request.user)
+        conversations = ProfessionalConversation.objects.filter(
+            Q(participant_a=request.user) | Q(participant_b=request.user)
+        ).select_related("participant_a", "participant_b")
+        return Response(ProfessionalConversationSerializer(conversations, many=True, context={"request": request}).data)
+
+    def post(self, request):
+        professional_participant(request.user)
+        serializer = ProfessionalConversationCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        other = get_object_or_404(
+            User.objects.filter(
+                pk=serializer.validated_data["user_id"],
+                role=User.Role.LAWYER,
+                is_active=True,
+                lawyer_profile__is_active=True,
+                lawyer_profile__review_status=LawyerProfile.ReviewStatus.APPROVED,
+                lawyer_profile__office__isnull=True,
+            ),
+        )
+        professional_participant(other)
+        first, second = professional_pair(request.user, other)
+        conversation, _created = ProfessionalConversation.objects.get_or_create(
+            participant_a=first, participant_b=second
+        )
+        return Response(ProfessionalConversationSerializer(conversation, context={"request": request}).data, status=201)
+
+
+class ProfessionalConversationMessages(APIView):
+    def get_conversation(self, request, pk):
+        professional_participant(request.user)
+        return get_object_or_404(
+            ProfessionalConversation.objects.select_related("participant_a", "participant_b"),
+            pk=pk,
+        )
+
+    def get(self, request, pk):
+        conversation = self.get_conversation(request, pk)
+        if request.user.pk not in (conversation.participant_a_id, conversation.participant_b_id):
+            raise PermissionDenied("لا تملك صلاحية الاطلاع على هذه المحادثة")
+        ProfessionalMessage.objects.filter(conversation=conversation).exclude(
+            sender=request.user
+        ).update(delivered_at=timezone.now(), read_at=timezone.now())
+        paginator = DefaultCursorPagination()
+        page = paginator.paginate_queryset(
+            ProfessionalMessage.objects.filter(conversation=conversation).select_related("sender"),
+            request,
+            view=self,
+        )
+        return paginator.get_paginated_response(ProfessionalMessageSerializer(page, many=True).data)
+
+    def post(self, request, pk):
+        conversation = self.get_conversation(request, pk)
+        if request.user.pk not in (conversation.participant_a_id, conversation.participant_b_id):
+            raise PermissionDenied("لا تملك صلاحية إرسال رسالة هنا")
+        serializer = ProfessionalMessageCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        message = ProfessionalMessage.objects.create(
+            conversation=conversation, sender=request.user, text=serializer.validated_data["text"]
+        )
+        conversation.save(update_fields=["updated_at"])
+        payload = ProfessionalMessageSerializer(message).data
+        transaction.on_commit(
+            lambda: async_to_sync(get_channel_layer().group_send)(
+                f"professional_{conversation.id}", {"type": "professional.message.new", "data": payload}
+            ),
+            robust=True,
+        )
+        return Response(payload, status=201)

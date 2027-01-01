@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, View } from "react-native";
+import { router } from "expo-router";
 import { api, clearSession, readStoredSession, saveSession } from "@/api/client";
 import type { AuthSession, User } from "@/types/api";
 
@@ -62,6 +63,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     } finally {
       await clearSession();
       setUser(null);
+      router.replace("/auth");
     }
   }, []);
 

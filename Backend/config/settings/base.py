@@ -155,7 +155,8 @@ CACHES = {
 CELERY_BROKER_URL = REDIS_URL
 CELERY_RESULT_BACKEND = REDIS_URL
 CELERY_BEAT_SCHEDULE = {
-    "consultation-deadlines": {"task": "consultations.tasks.process_deadlines", "schedule": 60.0}
+    "consultation-deadlines": {"task": "consultations.tasks.process_deadlines", "schedule": 60.0},
+    "deactivate-inactive-accounts": {"task": "accounts.tasks.deactivate_inactive_accounts", "schedule": 86400.0},
 }
 PAYMENT_DEADLINE_HOURS = env.int("PAYMENT_DEADLINE_HOURS", default=24)
 MIN_CONSULTATION_PRICE = env.int("MIN_CONSULTATION_PRICE", default=100)
@@ -230,6 +231,7 @@ EMAIL_HOST_USER = env("EMAIL_HOST_USER", default="")
 EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", default="")
 EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=True)
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="no-reply@mashora.example")
+GOOGLE_OAUTH_CLIENT_ID = env("GOOGLE_OAUTH_CLIENT_ID", default="")
 SENTRY_DSN = env("SENTRY_DSN", default="")
 if not DEBUG and (OTP_PROVIDER == "console" or OTP_PROVIDER not in {"email", "sms", "multi"}):
     raise RuntimeError("Production requires OTP_PROVIDER=email, sms, or multi")

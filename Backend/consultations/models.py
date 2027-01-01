@@ -58,11 +58,15 @@ class Consultation(models.Model):
         max_length=20, choices=Status.choices, default=Status.AVAILABLE, db_index=True
     )
     price = models.PositiveIntegerField(null=True, blank=True)
+    client_budget = models.PositiveIntegerField(null=True, blank=True)
     currency = models.CharField(max_length=3, default="EGP")
     payment_deadline = models.DateTimeField(null=True, blank=True)
     locked_at = models.DateTimeField(null=True, blank=True)
     paid_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
+    cancellation_reason = models.CharField(max_length=500, blank=True)
+    revision_requested = models.BooleanField(default=False)
+    revision_reason = models.CharField(max_length=500, blank=True)
     lawyer_hidden_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
@@ -94,8 +98,25 @@ class Consultation(models.Model):
         super().save(*args, **kwargs)
 
 
+class ConsultationOffer(models.Model):
+    class Status(models.TextChoices):
+        PROPOSED = "PROPOSED", "مقترح"
+        ACCEPTED = "ACCEPTED", "مقبول"
+        REJECTED = "REJECTED", "مرفوض"
+
+    consultation = models.ForeignKey(Consultation, on_delete=models.CASCADE, related_name="offers")
+    lawyer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="consultation_offers")
+    amount = models.PositiveIntegerField()
+    message = EncryptedTextField(blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PROPOSED, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+
 class Attachment(models.Model):
     class Kind(models.TextChoices):
+        DOCUMENT = "DOCUMENT", "ملف"
         PDF = "PDF", "PDF"
         IMAGE = "IMAGE", "صورة"
         VOICE = "VOICE", "صوت"

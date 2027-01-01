@@ -116,3 +116,23 @@ def accept_consultation(consultation_id, lawyer, price):
     transition(row, "LOCKED", lawyer)
     transition(row, "AWAITING_PAYMENT", lawyer)
     return Consultation.objects.get(pk=row.pk)
+
+
+@transaction.atomic
+def accept_office_owner_consultation(consultation_id, owner, price):
+    """Allow a verified office owner to work as the named lawyer in owner mode."""
+    if not settings.MIN_CONSULTATION_PRICE <= price <= settings.MAX_CONSULTATION_PRICE:
+        raise ValueError("قيمة الأتعاب يجب أن تكون بين 100 و5000 جنيه")
+    row = Consultation.objects.select_for_update().filter(pk=consultation_id, status="AVAILABLE").first()
+    if not row:
+        raise Conflict("تم حجز الاستشارة بواسطة محامٍ آخر", code="CONSULTATION_ALREADY_TAKEN")
+    if row.requested_lawyer_id and row.requested_lawyer_id != owner.pk:
+        raise Conflict("هذه الاستشارة موجهة لمحامٍ آخر", code="CONSULTATION_TARGETED_TO_OTHER_LAWYER")
+    row.lawyer = owner
+    row.price = price
+    row.locked_at = timezone.now()
+    row.payment_deadline = timezone.now() + timedelta(hours=settings.PAYMENT_DEADLINE_HOURS)
+    row.save()
+    transition(row, "LOCKED", owner)
+    transition(row, "AWAITING_PAYMENT", owner)
+    return Consultation.objects.get(pk=row.pk)

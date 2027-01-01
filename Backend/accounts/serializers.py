@@ -21,6 +21,7 @@ SPECIALTY_CHOICES = (
 
 class OTPRequestSerializer(serializers.Serializer):
     identity = serializers.CharField(max_length=254)
+    flow = serializers.ChoiceField(choices=("login", "register"), required=False, default="login")
 
     def validate_identity(self, v):
         v = v.strip()
@@ -37,6 +38,14 @@ class OTPRequestSerializer(serializers.Serializer):
 
 class OTPVerifySerializer(OTPRequestSerializer):
     code = serializers.RegexField(r"^\d{6}$")
+    name = serializers.CharField(max_length=160, required=False, allow_blank=True)
+    account_type = serializers.ChoiceField(
+        choices=("CLIENT", "LAWYER"), required=False, default="CLIENT"
+    )
+
+
+class GoogleLoginSerializer(serializers.Serializer):
+    id_token = serializers.CharField(min_length=20, max_length=10000)
 
 
 class RefreshTokenSerializer(serializers.Serializer):
@@ -52,7 +61,8 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ["id", "role", "name", "bio", "phone", "email", "account_status", "profile_image_id", "is_verified", "phone_verified", "email_verified"]
+        fields = ["id", "role", "name", "bio", "phone", "email", "account_status", "profile_image_id", "is_verified", "phone_verified", "email_verified", "needs_data_review"]
+        extra_kwargs = {"needs_data_review": {"read_only": True}}
 
     def get_is_verified(self, user):
         return account_is_verified(user)
@@ -96,9 +106,14 @@ class MyProfileSerializer(serializers.ModelSerializer):
             "id", "role", "name", "bio", "phone", "email", "account_status", "date_joined",
             "phone_verified", "email_verified", "identity_profile", "office_profile",
             "lawyer_account", "registration_documents", "profile_image_id", "is_verified",
+            "needs_data_review",
         )
 
     def get_account_status(self, user):
+        if user.deleted_at:
+            return "DELETED"
+        if user.needs_data_review:
+            return "INACTIVE_REVIEW"
         return UserSerializer().get_account_status(user)
 
     def get_is_verified(self, user):
@@ -151,6 +166,7 @@ class MyProfileSerializer(serializers.ModelSerializer):
             return None
         return {
             "barNumber": profile.bar_number,
+            "barRegistrationDate": profile.bar_registration_date,
             "practiceAddress": profile.practice_address,
             "reviewStatus": profile.review_status,
             "isActive": profile.is_active,
@@ -205,7 +221,7 @@ class ProfileSerializer(serializers.ModelSerializer):
 
 
 class AccountRegistrationSerializer(serializers.Serializer):
-    account_type = serializers.ChoiceField(choices=("CLIENT", "LAWYER", "LAW_OFFICE"))
+    account_type = serializers.ChoiceField(choices=("CLIENT", "LAWYER"))
     accepted_privacy = serializers.BooleanField()
     name = serializers.CharField(max_length=160, required=False)
     national_id = serializers.CharField(max_length=32, required=False)
@@ -219,10 +235,14 @@ class AccountRegistrationSerializer(serializers.Serializer):
         child=serializers.ChoiceField(choices=SPECIALTY_CHOICES), required=False, allow_empty=False
     )
     bar_number = serializers.CharField(max_length=80, required=False)
+    bar_registration_date = serializers.DateField(required=False)
+    latitude = serializers.DecimalField(max_digits=9, decimal_places=6, required=False)
+    longitude = serializers.DecimalField(max_digits=9, decimal_places=6, required=False)
     years_experience = serializers.IntegerField(min_value=0, max_value=60, required=False)
     practice_address = serializers.CharField(max_length=1000, required=False)
     bar_card_attachment_id = serializers.IntegerField(required=False, min_value=1)
     is_freelance = serializers.BooleanField(required=False, default=True)
+    office_name = serializers.CharField(max_length=200, required=False)
     office_registration_number = serializers.CharField(max_length=80, required=False)
     legal_name = serializers.CharField(max_length=200, required=False)
     registration_number = serializers.CharField(max_length=80, required=False)
@@ -250,6 +270,7 @@ class AccountRegistrationSerializer(serializers.Serializer):
                 "identity_back_attachment_id", "selfie_front_attachment_id", "selfie_left_attachment_id", "selfie_right_attachment_id",
                 "specialties",
                 "bar_number",
+                "bar_registration_date",
                 "years_experience",
                 "practice_address",
                 "bar_card_attachment_id",
@@ -281,6 +302,9 @@ class AccountRegistrationSerializer(serializers.Serializer):
             attrs["national_id"] = normalized_id
 
         if account_type == "LAWYER":
+            attrs["is_freelance"] = True
+            attrs.pop("office_name", None)
+            attrs.pop("office_registration_number", None)
             if attrs.get("is_freelance", True) and attrs.get("office_registration_number"):
                 raise serializers.ValidationError(
                     {"office_registration_number": "اختر العمل الحر أو التسجيل من خلال مكتب"}
@@ -289,6 +313,8 @@ class AccountRegistrationSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {"office_registration_number": "أدخل رقم تسجيل المكتب"}
                 )
+            if not attrs.get("is_freelance") and not attrs.get("office_name"):
+                raise serializers.ValidationError({"office_name": "أدخل اسم المكتب"})
         return attrs
 
 
@@ -308,6 +334,7 @@ class VerificationSubmissionSerializer(serializers.Serializer):
     selfie_left_attachment_id = serializers.IntegerField(min_value=1)
     selfie_right_attachment_id = serializers.IntegerField(min_value=1)
     bar_card_attachment_id = serializers.IntegerField(min_value=1, required=False)
+    bar_registration_date = serializers.DateField(required=False)
     office_license_attachment_id = serializers.IntegerField(min_value=1, required=False)
 
     def validate(self, attrs):
@@ -316,6 +343,8 @@ class VerificationSubmissionSerializer(serializers.Serializer):
             raise serializers.ValidationError("هذا المسار مخصص لحسابات العملاء والمحامين والمكاتب")
         if role == User.Role.LAWYER and not attrs.get("bar_card_attachment_id"):
             raise serializers.ValidationError({"barCardAttachmentId": "أرفق كارنيه مزاولة المهنة"})
+        if role == User.Role.LAWYER and not attrs.get("bar_registration_date"):
+            raise serializers.ValidationError({"barRegistrationDate": "أدخل تاريخ القيد"})
         if role == User.Role.LAW_OFFICE:
             required = ("legal_name", "registration_number", "office_phone", "office_address", "office_license_attachment_id")
             missing = [field for field in required if field not in attrs or attrs[field] in (None, "")]

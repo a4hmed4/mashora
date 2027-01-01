@@ -14,7 +14,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import serializers
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.generics import ListAPIView
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -35,12 +35,40 @@ from lawyers.models import (
     LawOffice,
     LawyerEarning,
     LawyerProfile,
+    LawyerService,
     OfficeEarning,
     OfficeWithdrawalRequest,
     WithdrawalRequest,
 )
 from payments.models import Payment
 from .models import PlatformWithdrawal
+
+
+class AdminLawyerServices(APIView):
+    permission_classes = [IsStaffRole]
+
+    def get(self, request):
+        from lawyers.serializers import LawyerServiceSerializer
+        services = LawyerService.objects.select_related("lawyer").order_by("moderation_status", "-created_at")
+        return Response({"results": LawyerServiceSerializer(services, many=True).data})
+
+    def patch(self, request, pk):
+        from lawyers.serializers import LawyerServiceSerializer
+        service = get_object_or_404(LawyerService, pk=pk)
+        action = request.data.get("action")
+        reason = str(request.data.get("reason", "")).strip()
+        if action not in ("approve", "reject"):
+            raise ValidationError({"action": "الإجراء يجب أن يكون approve أو reject"})
+        if action == "reject" and len(reason) < 3:
+            raise ValidationError({"reason": "اكتب سبب رفض الخدمة للمحامي"})
+        service.moderation_status = LawyerService.ModerationStatus.APPROVED if action == "approve" else LawyerService.ModerationStatus.REJECTED
+        service.is_active = action == "approve"
+        service.rejection_reason = "" if action == "approve" else reason
+        service.moderated_at = timezone.now()
+        service.moderated_by = request.user
+        service.save(update_fields=("moderation_status", "is_active", "rejection_reason", "moderated_at", "moderated_by", "updated_at"))
+        AuditLog.objects.create(actor=request.user, action=f"lawyer.service.{action}", object_type="LawyerService", object_id=str(service.pk), metadata={"reason": reason})
+        return Response(LawyerServiceSerializer(service).data)
 
 
 class AdminSystemHealth(APIView):
@@ -862,6 +890,21 @@ class AdminUserDetail(APIView):
             },
         })
 
+    def delete(self, request, user_id):
+        if request.user.role != User.Role.ADMIN:
+            raise PermissionDenied("حذف المستخدمين متاح لمدير النظام فقط")
+        user = get_object_or_404(User, pk=user_id)
+        if user.pk == request.user.pk or user.role in (User.Role.ADMIN, User.Role.MANAGER):
+            raise PermissionDenied("لا يمكن حذف حساب إداري من هذا المسار")
+        user.is_active = False
+        user.deleted_at = timezone.now()
+        user.deactivated_at = timezone.now()
+        user.deactivation_reason = "DELETED_BY_ADMIN"
+        user.active_session_id = None
+        user.save(update_fields=("is_active", "deleted_at", "deactivated_at", "deactivation_reason", "active_session_id"))
+        AuditLog.objects.create(actor=request.user, action="user.deleted_by_admin", object_type="User", object_id=str(user.pk))
+        return Response({"id": str(user.pk), "deleted": True})
+
 
 class RefundResponseSerializer(serializers.Serializer):
     id = serializers.CharField()
@@ -1155,23 +1198,78 @@ class AdminConsultations(ListAPIView):
             )
         if s == "unpaid":
             return qs.filter(status="AWAITING_PAYMENT")
+        specialty = self.request.query_params.get("specialty")
+        if specialty:
+            qs = qs.filter(specialty=specialty)
+        search = self.request.query_params.get("search")
+        if search:
+            search_filter = Q(title__icontains=search)
+            if search.isdigit():
+                search_filter |= Q(public_number=int(search))
+            qs = qs.filter(search_filter)
         return qs.filter(status=s) if s else qs
+
+
+class AdminConsultationAction(APIView):
+    permission_classes = [IsStaffRole]
+
+    def patch(self, request, pk):
+        consultation = get_object_or_404(Consultation, pk=pk)
+        action = request.data.get("action")
+        reason = str(request.data.get("reason", "")).strip()[:500]
+        if action not in {"delete", "request_edit"} or len(reason) < 3:
+            raise serializers.ValidationError("حدد الإجراء وسببًا واضحًا.")
+        if action == "delete":
+            consultation.status = Consultation.Status.CANCELLED
+            consultation.cancellation_reason = reason
+            consultation.revision_requested = False
+            consultation.revision_reason = ""
+            consultation.save(update_fields=("status", "cancellation_reason", "revision_requested", "revision_reason"))
+            event = "consultation.admin_deleted"
+        else:
+            consultation.revision_requested = True
+            consultation.revision_reason = reason
+            consultation.save(update_fields=("revision_requested", "revision_reason"))
+            event = "consultation.admin_revision_requested"
+        AuditLog.objects.create(actor=request.user, action=event, object_type="Consultation", object_id=str(consultation.pk), metadata={"reason": reason})
+        try:
+            from notifications.services import notify_user
+            notify_user(consultation.client, "تحديث على الاستشارة", reason, {"consultationId": str(consultation.pk)}, f"{event}:{consultation.pk}")
+            if consultation.lawyer_id:
+                notify_user(consultation.lawyer, "تحديث على الاستشارة", reason, {"consultationId": str(consultation.pk)}, f"{event}:{consultation.pk}:lawyer")
+        except Exception:
+            pass
+        return Response(ConsultationSerializer(consultation).data)
 
 
 class PaymentSerializer(serializers.ModelSerializer):
     consultation_id = serializers.UUIDField(read_only=True)
+    consultation_number = serializers.IntegerField(source="consultation.public_number", read_only=True)
+    consultation_title = serializers.CharField(source="consultation.title", read_only=True)
+    client_name = serializers.CharField(source="consultation.client.name", read_only=True)
+    lawyer_name = serializers.CharField(source="consultation.lawyer.name", read_only=True, allow_null=True)
+    consultation_status = serializers.CharField(source="consultation.status", read_only=True)
 
     class Meta:
         model = Payment
         fields = [
             "id",
             "consultation_id",
+            "consultation_number",
+            "consultation_title",
+            "client_name",
+            "lawyer_name",
+            "consultation_status",
             "amount",
             "currency",
             "method",
             "provider",
             "provider_ref",
             "status",
+            "client_payment_details",
+            "client_confirmed_amount",
+            "proof_attachment_id",
+            "proof_submitted_at",
             "created_at",
         ]
 
@@ -1181,7 +1279,7 @@ class Transactions(ListAPIView):
     serializer_class = PaymentSerializer
 
     def get_queryset(self):
-        return Payment.objects.order_by("-created_at", "-id")
+        return Payment.objects.select_related("consultation", "consultation__client", "consultation__lawyer").order_by("-created_at", "-id")
 
     def list(self, request, *args, **kwargs):
         if request.query_params.get("report") == "1":
@@ -1192,6 +1290,17 @@ class Transactions(ListAPIView):
             queryset = self.filter_queryset(self.get_queryset())
             return Response(self.get_serializer(queryset, many=True).data)
         return super().list(request, *args, **kwargs)
+
+
+class PaymentDetail(APIView):
+    permission_classes = [IsStaffRole]
+
+    def get(self, request, pk):
+        payment = get_object_or_404(
+            Payment.objects.select_related("consultation", "consultation__client", "consultation__lawyer"),
+            pk=pk,
+        )
+        return Response(PaymentSerializer(payment).data)
 
 
 class Refund(APIView):

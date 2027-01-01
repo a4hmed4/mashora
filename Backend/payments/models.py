@@ -27,6 +27,12 @@ class Payment(models.Model):
     status = models.CharField(
         max_length=10, choices=Status.choices, default=Status.PENDING, db_index=True
     )
+    client_payment_details = models.CharField(max_length=1000, blank=True)
+    client_confirmed_amount = models.BooleanField(default=False)
+    proof_attachment = models.ForeignKey(
+        "consultations.Attachment", null=True, blank=True, on_delete=models.SET_NULL, related_name="payment_proofs"
+    )
+    proof_submitted_at = models.DateTimeField(null=True, blank=True)
     raw_payload = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

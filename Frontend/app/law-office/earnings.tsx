@@ -39,17 +39,19 @@ export default function OfficeEarningsScreen() {
   const [amount, setAmount] = useState("");
   const [destination, setDestination] = useState("");
   const [accountName, setAccountName] = useState("");
-  const [method, setMethod] = useState<"WALLET" | "BANK">("WALLET");
+  const [method, setMethod] = useState<"WALLET" | "BANK" | "CARD">("WALLET");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [year, setYear] = useState("");
+  const [month, setMonth] = useState("");
 
   const load = useCallback(async () => {
     try {
       setError("");
-      setSummary(await api.lawOffice.earnings());
+      setSummary(await api.lawOffice.earnings(false, { year: year || undefined, month: month || undefined }));
     } catch (caught) {
       setError(
         caught instanceof ApiError ? caught.message : "تعذر تحميل رصيد المكتب."
@@ -57,7 +59,7 @@ export default function OfficeEarningsScreen() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [year, month]);
   useFocusEffect(
     useCallback(() => {
       void load();
@@ -71,7 +73,7 @@ export default function OfficeEarningsScreen() {
         const data = JSON.parse(saved) as {
           destination?: string;
           accountName?: string;
-          method?: "WALLET" | "BANK";
+          method?: "WALLET" | "BANK" | "CARD";
         };
         setDestination(data.destination ?? "");
         setAccountName(data.accountName ?? "");
@@ -82,7 +84,7 @@ export default function OfficeEarningsScreen() {
   const savePayoutDetails = async (next: {
     destination: string;
     accountName: string;
-    method: "WALLET" | "BANK";
+    method: "WALLET" | "BANK" | "CARD";
   }) => {
     if (Platform.OS !== "web")
       await SecureStore.setItemAsync(
@@ -157,7 +159,7 @@ export default function OfficeEarningsScreen() {
             ],
             rows: report.withdrawals.map((item) => [
               moneyText(item.amount),
-              item.method === "BANK" ? "تحويل بنكي" : "محفظة إلكترونية",
+              item.method === "BANK" ? "تحويل بنكي" : item.method === "CARD" ? "فيزا" : "محفظة إلكترونية",
               statusText(item.status),
               dateText(item.createdAt),
               item.paidAt ? dateText(item.paidAt) : "—",
@@ -239,6 +241,7 @@ export default function OfficeEarningsScreen() {
           </Text>
         </Card>
       ) : null}
+      <Card><Text weight="bold">فلترة إيرادات المكتب</Text><View style={{ flexDirection: "row", gap: spacing.sm }}><Field label="السنة" value={year} onChangeText={setYear} keyboardType="number-pad" /><Field label="الشهر" value={month} onChangeText={setMonth} keyboardType="number-pad" /></View><Text size={12} color={colors.muted}>يمكنك كتابة سنة وشهر، أو تركهما فارغين لعرض كل الإيرادات.</Text></Card>
       <Button
         title="طباعة التقرير المالي PDF"
         variant="outline"
@@ -303,6 +306,11 @@ export default function OfficeEarningsScreen() {
                 variant={method === "BANK" ? "primary" : "outline"}
                 onPress={() => setMethod("BANK")}
               />
+              <Button
+                title="فيزا"
+                variant={method === "CARD" ? "primary" : "outline"}
+                onPress={() => setMethod("CARD")}
+              />
             </View>
             <Field
               label="اسم صاحب الحساب"
@@ -316,7 +324,9 @@ export default function OfficeEarningsScreen() {
               label={
                 method === "WALLET"
                   ? "رقم محفظة المكتب"
-                  : "رقم الحساب أو IBAN / بيانات البطاقة"
+                  : method === "CARD"
+                  ? "رقم الفيزا وبياناتها"
+                  : "رقم الحساب أو IBAN"
               }
               value={destination}
               onChangeText={(v) => {
@@ -357,7 +367,7 @@ export default function OfficeEarningsScreen() {
                   <Text size={12} color={colors.muted}>
                     {item.method === "WALLET"
                       ? "محفظة إلكترونية"
-                      : "تحويل بنكي"}{" "}
+                      : item.method === "CARD" ? "فيزا" : "تحويل بنكي"}{" "}
                     · {formatDateTime(item.createdAt)}
                   </Text>
                   {item.adminNote ? (

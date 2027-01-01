@@ -1,8 +1,9 @@
 import * as ImagePicker from "expo-image-picker";
+import * as Location from "expo-location";
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
 import { Pressable } from "react-native";
-import { api, ApiError, uploadFile } from "@/api/client";
+import { api, ApiError, getLocalFileSize } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import {
   BackButton,
@@ -37,6 +38,7 @@ type IdentityForm = {
   registrationNumber: string;
   officePhone: string;
   officeAddress: string;
+  barRegistrationDate: string;
 };
 
 export default function VerificationScreen() {
@@ -55,12 +57,14 @@ export default function VerificationScreen() {
     registrationNumber: "",
     officePhone: "",
     officeAddress: "",
+    barRegistrationDate: "",
   });
   const [email, setEmail] = useState(user?.email ?? "");
   const [emailCode, setEmailCode] = useState("");
   const [emailSending, setEmailSending] = useState(false);
   const [emailVerifying, setEmailVerifying] = useState(false);
   const [emailVerified, setEmailVerified] = useState(Boolean(user?.emailVerified));
+  const [emailEditing, setEmailEditing] = useState(false);
   const [phoneCode, setPhoneCode] = useState("");
   const [phoneSending, setPhoneSending] = useState(false);
   const [phoneVerifying, setPhoneVerifying] = useState(false);
@@ -72,6 +76,7 @@ export default function VerificationScreen() {
   const [busy, setBusy] = useState<FieldKey | null>(null);
   const [error, setError] = useState("");
   const [fileErrors, setFileErrors] = useState<Partial<Record<FieldKey, string>>>({});
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState(false);
   const required = fields
@@ -102,6 +107,8 @@ export default function VerificationScreen() {
             profile.officeProfile?.address ?? current.officeAddress,
           practiceAddress:
             profile.lawyerAccount?.practiceAddress ?? current.practiceAddress,
+          barRegistrationDate:
+            profile.lawyerAccount?.barRegistrationDate ?? current.barRegistrationDate,
         }));
         setEmail(profile.email ?? "");
         setEmailVerified(Boolean(profile.emailVerified));
@@ -158,6 +165,7 @@ export default function VerificationScreen() {
     try {
       const updated = await api.auth.verifyEmail(email.trim().toLowerCase(), emailCode.trim());
       setEmailVerified(Boolean(updated.emailVerified));
+      setEmailEditing(false);
       await updateUser(updated);
       setNotice("تم التحقق من البريد الإلكتروني وحفظه في حسابك.");
     } catch (caught) {
@@ -192,7 +200,7 @@ export default function VerificationScreen() {
     } finally { setPhoneVerifying(false); }
   };
 
-  const capture = async (key: FieldKey, label: string) => {
+  const capture = async (key: FieldKey, label: string, fromGallery = false) => {
     if (documents[key] && !verificationIssues[key]) {
       setNotice(`تم رفع ${label} بالفعل. لا يمكن استبداله من التطبيق.`);
       return;
@@ -202,19 +210,24 @@ export default function VerificationScreen() {
     setError("");
     setNotice("");
     try {
-      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      const permission = fromGallery
+        ? await ImagePicker.requestMediaLibraryPermissionsAsync()
+        : await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted)
-        throw new Error("اسمح باستخدام الكاميرا لالتقاط الصورة مباشرة.");
-      const result = await ImagePicker.launchCameraAsync({
+        throw new Error(fromGallery ? "اسمح بالوصول للصور لاختيار المستند." : "اسمح باستخدام الكاميرا لالتقاط الصورة.");
+      const pickerOptions: ImagePicker.ImagePickerOptions = {
         mediaTypes: ["images"],
         allowsEditing: true,
         quality: 0.85,
-      });
+        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+      };
+      const result = fromGallery
+        ? await ImagePicker.launchImageLibraryAsync(pickerOptions)
+        : await ImagePicker.launchCameraAsync(pickerOptions);
       if (result.canceled || !result.assets[0]) return;
       const asset = result.assets[0];
-      const blob = await fetch(asset.uri).then((response) => response.blob());
-      const mime = asset.mimeType ?? blob.type ?? "image/jpeg";
-      const size = blob.size;
+      const mime = asset.mimeType ?? "image/jpeg";
+      const size = await getLocalFileSize(asset.uri, asset.fileSize);
       if (
         !size ||
         size > 10 * 1024 * 1024 ||
@@ -223,24 +236,17 @@ export default function VerificationScreen() {
         throw new Error(
           "الملف ليس صورة مدعومة أو تجاوز حد 10 ميجابايت."
         );
-      const upload = await api.uploads.presign({
-        kind: "IMAGE",
-        fileName: asset.fileName ?? `${key}.${mime.split("/")[1] ?? "img"}`,
-        mimeType: mime,
-        sizeBytes: size,
-      });
-      await uploadFile(asset.uri, upload.uploadUrl, mime, asset.file);
-      const confirmed = await api.uploads.confirm(upload.attachmentId);
-      if (!confirmed.verified)
-        throw new Error("تعذر التحقق من الصورة الملتقطة.");
-      setDocuments((current) => ({ ...current, [key]: upload.attachmentId }));
+      const { attachmentId } = await api.uploads.directUpload(
+        asset.uri, asset.fileName ?? `${key}.jpg`, mime, "IMAGE", "VERIFICATION"
+      );
+      setDocuments((current) => ({ ...current, [key]: attachmentId }));
       setVerificationIssues((current) => ({ ...current, [key]: undefined }));
       if (
         key === "identityFrontAttachmentId" ||
         key === "identityBackAttachmentId"
       ) {
         try {
-          const scanned = await api.auth.scanIdentity(upload.attachmentId);
+          const scanned = await api.auth.scanIdentity(attachmentId);
           setForm((current) => ({
             ...current,
             name: scanned.name || current.name,
@@ -268,6 +274,7 @@ export default function VerificationScreen() {
   };
 
   const submit = async () => {
+    setFieldErrors({});
     if (!phoneVerified) {
       setError("تحقق من رقم الهاتف أولاً لإكمال توثيق الحساب.");
       return;
@@ -277,6 +284,8 @@ export default function VerificationScreen() {
       return;
     }
     if (required.some(([key]) => !documents[key])) {
+      const missing = Object.fromEntries(required.filter(([key]) => !documents[key]).map(([key]) => [key, "هذا المستند مطلوب"]));
+      setFileErrors((current) => ({ ...current, ...missing }));
       setError("التقط كل الصور والمستندات المطلوبة بالكاميرا قبل الإرسال.");
       return;
     }
@@ -294,18 +303,35 @@ export default function VerificationScreen() {
       );
       return;
     }
+    if (user?.role === "LAWYER" && !form.barRegistrationDate.trim()) {
+      setFieldErrors({ barRegistrationDate: "تاريخ القيد مطلوب للمحامي" });
+      setError("أدخل تاريخ القيد بنقابة المحامين قبل إرسال التوثيق.");
+      return;
+    }
     setSaving(true);
     setError("");
     try {
+      let coordinates: { latitude?: number; longitude?: number } = {};
+      try {
+        const permission = await Location.requestForegroundPermissionsAsync();
+        if (permission.granted) {
+          const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          coordinates = { latitude: position.coords.latitude, longitude: position.coords.longitude };
+        }
+      } catch {
+        coordinates = {};
+      }
       const result = await api.auth.submitVerification({
         name: form.name.trim(),
         nationalId: form.nationalId.trim(),
         address: `${governorate}، ${city}، ${form.address.trim()}`,
         phone: form.phone,
+        ...coordinates,
         ...(user?.role === "LAWYER"
           ? {
               practiceAddress: workSameAsHome ? `${governorate}، ${city}، ${form.address.trim()}` : `${officeGovernorate}، ${officeCity}، ${form.practiceAddress.trim()}`,
               barCardAttachmentId: documents.barCardAttachmentId!,
+              barRegistrationDate: form.barRegistrationDate,
             }
           : {}),
         ...(user?.role === "LAW_OFFICE"
@@ -326,11 +352,30 @@ export default function VerificationScreen() {
       setNotice(result.message);
       router.back();
     } catch (caught) {
-      setError(
-        caught instanceof ApiError
-          ? caught.message
-          : "تعذر إرسال البيانات والمستندات للمراجعة."
-      );
+      if (caught instanceof ApiError) {
+        const mapped: Record<string, string> = {};
+        const apiToForm: Record<string, string> = {
+          name: "name", nationalId: "nationalId", address: "address", phone: "phone",
+          practiceAddress: "practiceAddress", barRegistrationDate: "barRegistrationDate",
+          barCardAttachmentId: "barCardAttachmentId", officeLicenseAttachmentId: "officeLicenseAttachmentId",
+          bar_registration_date: "barRegistrationDate", bar_card_attachment_id: "barCardAttachmentId", office_license_attachment_id: "officeLicenseAttachmentId",
+          identityFrontAttachmentId: "identityFrontAttachmentId", identityBackAttachmentId: "identityBackAttachmentId",
+          identity_front_attachment_id: "identityFrontAttachmentId", identity_back_attachment_id: "identityBackAttachmentId",
+          selfieFrontAttachmentId: "selfieFrontAttachmentId", selfieLeftAttachmentId: "selfieLeftAttachmentId", selfieRightAttachmentId: "selfieRightAttachmentId",
+          selfie_front_attachment_id: "selfieFrontAttachmentId", selfie_left_attachment_id: "selfieLeftAttachmentId", selfie_right_attachment_id: "selfieRightAttachmentId",
+        };
+        Object.entries(caught.details ?? {}).forEach(([key, value]) => {
+          const formKey = apiToForm[key] ?? key;
+          const message = Array.isArray(value) ? value.join("، ") : String(value);
+          if (formKey in form || formKey.endsWith("AttachmentId")) mapped[formKey] = message;
+        });
+        setFieldErrors(mapped);
+        const fileMapped = Object.fromEntries(Object.entries(mapped).filter(([key]) => key.endsWith("AttachmentId")));
+        setFileErrors((current) => ({ ...current, ...fileMapped }));
+        setError(caught.message);
+      } else {
+        setError("تعذر إرسال البيانات والمستندات للمراجعة.");
+      }
     } finally {
       setSaving(false);
     }
@@ -348,16 +393,19 @@ export default function VerificationScreen() {
         <Field
           label="الاسم بالكامل كما في البطاقة"
           value={form.name}
+          error={fieldErrors.name}
           onChangeText={(v) => set("name", v)}
         />
         <Field
           label="الرقم القومي (14 رقمًا)"
           value={form.nationalId}
+          error={fieldErrors.nationalId}
           onChangeText={(v) => set("nationalId", v)}
           keyboardType="number-pad"
           maxLength={14}
         />
         <EgyptAddressFields governorate={governorate} city={city} details={form.address} onGovernorate={setGovernorate} onCity={setCity} onDetails={(v) => set("address", v)} />
+        {fieldErrors.address ? <Text size={12} color={colors.red} weight="bold">{fieldErrors.address}</Text> : null}
         <Field label={phoneEditing ? "رقم الهاتف الجديد" : "رقم الهاتف"} value={form.phone} onChangeText={(value) => { set("phone", value); setPhoneVerified(false); }} editable={phoneEditing} keyboardType="phone-pad" maxLength={11} />
         {phoneVerified && !phoneEditing ? <>
           <Text color={colors.green} weight="bold">✓ رقم الهاتف موثق</Text>
@@ -374,17 +422,22 @@ export default function VerificationScreen() {
       </Card>
       <Card>
         <Text weight="bold">البريد الإلكتروني والتحقق</Text>
-        <Field label="البريد الإلكتروني" value={email} onChangeText={(value) => { setEmail(value); setEmailVerified(false); }} keyboardType="email-address" autoCapitalize="none" editable={!emailVerified} />
-        {emailVerified ? <Text color={colors.green} weight="bold">✓ تم التحقق من البريد الإلكتروني</Text> : <>
+        {emailVerified && !emailEditing ? <>
+          <Text color={colors.green} weight="bold">✓ تم التحقق من البريد الإلكتروني</Text>
+          <Button title="تغيير البريد الإلكتروني" variant="outline" onPress={() => { setEmailEditing(true); setEmailCode(""); }} />
+        </> : <>
+          <Field label="البريد الإلكتروني الجديد" value={email} onChangeText={(value) => { setEmail(value); setEmailVerified(false); }} keyboardType="email-address" autoCapitalize="none" />
           <Button title="إرسال رمز إلى البريد" variant="outline" loading={emailSending} onPress={() => void sendEmailCode()} />
           <Field label="رمز التحقق المرسل إلى البريد" value={emailCode} onChangeText={setEmailCode} keyboardType="number-pad" maxLength={6} />
           <Button title="تحقق من البريد الإلكتروني" loading={emailVerifying} onPress={() => void verifyEmailCode()} />
+          {emailVerified || user?.email ? <Button title="إلغاء تغيير البريد" variant="outline" onPress={() => { setEmail(user?.email ?? ""); setEmailVerified(Boolean(user?.emailVerified)); setEmailEditing(false); setEmailCode(""); }} /> : null}
         </>}
       </Card>
       {user?.role === "LAWYER" ? (
         <Card>
           <Text weight="bold">بيانات المحامي ومقر العمل</Text>
           {user?.lawyerAccount?.officeName ? <Text size={12} color={colors.muted}>عنوان مقر العمل هو عنوان المكتب: {user.lawyerAccount.officeName}</Text> : <><Pressable onPress={() => setWorkSameAsHome(!workSameAsHome)} style={{ paddingVertical: 10 }}><Text color={colors.navy} weight="bold">{workSameAsHome ? "☑" : "□"} مقر العمل هو محل الإقامة</Text></Pressable>{!workSameAsHome ? <EgyptAddressFields governorate={officeGovernorate} city={officeCity} details={form.practiceAddress} onGovernorate={setOfficeGovernorate} onCity={setOfficeCity} onDetails={(v) => set("practiceAddress", v)} /> : null}</>}
+          <Field label="تاريخ القيد بنقابة المحامين" placeholder="YYYY-MM-DD" value={form.barRegistrationDate} error={fieldErrors.barRegistrationDate} onChangeText={(v) => set("barRegistrationDate", v)} />
         </Card>
       ) : null}
       {user?.role === "LAW_OFFICE" ? (
@@ -411,9 +464,9 @@ export default function VerificationScreen() {
         </Card>
       ) : null}
       <Card>
-        <Text weight="bold">التقاط المستندات بالكاميرا</Text>
+        <Text weight="bold">رفع مستندات التوثيق</Text>
         <Text size={12} color={colors.muted}>
-          يُلتقط كل مستند مباشرة بالكاميرا؛ لا يمكن اختياره من المعرض.
+          اختر صورة المستند من المعرض أو التقطها بالكاميرا.
         </Text>
       </Card>
         {required.map(([key, label]) => (
@@ -425,12 +478,12 @@ export default function VerificationScreen() {
               ✓ تم الرفع والتحقق — لا يمكن رفعه مرة أخرى
             </Text>
           ) : (
-            <Button
+            <><Button
               title={verificationIssues[key] ? `التقاط نسخة جديدة من ${label}` : `التقاط ${label} بالكاميرا`}
               variant="outline"
               loading={busy === key}
               onPress={() => void capture(key, label)}
-            />
+            /><Button title="اختيار صورة من المعرض" variant="outline" loading={busy === key} onPress={() => void capture(key, label, true)} /></>
           )}
             {fileErrors[key] ? <Text color={colors.red} size={12} weight="bold">{fileErrors[key]}</Text> : null}
         </Card>

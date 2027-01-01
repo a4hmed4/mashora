@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
-from consultations.models import Consultation
+from consultations.models import Attachment, Consultation
 from consultations.services import transition
 from core.exceptions import Conflict
 from core.models import AuditLog
@@ -42,6 +42,13 @@ class PaymentConflict(APIException):
 
 class PaymentRequestSerializer(serializers.Serializer):
     method = serializers.ChoiceField(choices=Payment.Method.choices)
+
+
+class PaymentProofSerializer(serializers.Serializer):
+    method = serializers.ChoiceField(choices=Payment.Method.choices)
+    amount = serializers.IntegerField(min_value=1)
+    payment_details = serializers.CharField(max_length=1000)
+    proof_attachment_id = serializers.IntegerField(min_value=1)
 
 
 class CheckoutResponseSerializer(serializers.Serializer):
@@ -117,6 +124,49 @@ class StartPayment(APIView):
         return Response({"paymentId": p.id, "providerRef": ref, **checkout}, status=201)
 
 
+class SubmitPaymentProof(APIView):
+    permission_classes = [IsClient]
+
+    def post(self, request, pk):
+        require_verified_account(request.user)
+        serializer = PaymentProofSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        with transaction.atomic():
+            consultation = get_object_or_404(Consultation.objects.select_for_update(), pk=pk, client=request.user)
+            if consultation.status not in (Consultation.Status.LOCKED, Consultation.Status.AWAITING_PAYMENT) or not consultation.price:
+                raise Conflict("الاستشارة غير جاهزة لتسجيل الدفع")
+            if data["amount"] != consultation.price:
+                raise serializers.ValidationError({"amount": "المبلغ يجب أن يطابق قيمة العرض المحددة من المحامي."})
+            attachment = get_object_or_404(
+                Attachment,
+                pk=data["proof_attachment_id"],
+                uploader=request.user,
+                consultation__isnull=True,
+                verified_at__isnull=False,
+            )
+            if consultation.status == Consultation.Status.LOCKED:
+                transition(consultation, Consultation.Status.AWAITING_PAYMENT, request.user)
+            payment = Payment.objects.filter(consultation=consultation, status=Payment.Status.PENDING).first()
+            if payment is None:
+                payment = Payment.objects.create(
+                    consultation=consultation,
+                    amount=consultation.price,
+                    currency=consultation.currency,
+                    method=data["method"],
+                    provider="IN_APP_TRANSFER",
+                    provider_ref=f"manual-{secrets.token_urlsafe(18)}",
+                )
+            payment.method = data["method"]
+            payment.client_payment_details = data["payment_details"].strip()
+            payment.client_confirmed_amount = True
+            payment.proof_attachment = attachment
+            payment.proof_submitted_at = timezone.now()
+            payment.save(update_fields=("method", "client_payment_details", "client_confirmed_amount", "proof_attachment", "proof_submitted_at"))
+        AuditLog.objects.create(actor=request.user, action="payment.proof_submitted", object_type="Payment", object_id=str(payment.pk))
+        return Response({"paymentId": payment.pk, "status": payment.status, "message": "تم إرسال إثبات الدفع للمراجعة."}, status=201)
+
+
 class PaymentStatus(APIView):
     @extend_schema(responses={200: PaymentStatusResponseSerializer})
     def get(self, request, pk):
@@ -124,20 +174,61 @@ class PaymentStatus(APIView):
         if not can_access_consultation(request.user, c):
             raise PermissionDenied("غير مسموح")
         p = c.payments.order_by("-created_at").first()
-        return Response({"status": p.status if p else "NONE", "consultationStatus": c.status})
+        payload = {"status": p.status if p else "NONE", "consultationStatus": c.status}
+        if request.user.role == "CLIENT" and c.status in (Consultation.Status.LOCKED, Consultation.Status.AWAITING_PAYMENT):
+            from lawyers.models import LawyerProfile, PayoutProfile
+            recipient_id = c.lawyer_id
+            lawyer_profile = LawyerProfile.objects.filter(user_id=c.lawyer_id).select_related("office").first() if c.lawyer_id else None
+            if lawyer_profile and lawyer_profile.office_id:
+                recipient_id = lawyer_profile.office.owner_id
+            payout = PayoutProfile.objects.filter(user_id=recipient_id, confirmed_by_user=True).first() if recipient_id else None
+            if payout:
+                payload["recipientPaymentDetails"] = {
+                    "method": payout.method,
+                    "accountName": payout.account_name,
+                    "accountNumber": payout.account_number,
+                    "bankName": payout.bank_name,
+                    "iban": payout.iban,
+                    "cardNumber": payout.card_number,
+                    "cardExpiry": payout.card_expiry,
+                }
+        return Response(payload)
 
 
 class ClientPaymentSerializer(serializers.ModelSerializer):
     consultation_id = serializers.UUIDField(read_only=True)
     consultation_number = serializers.IntegerField(source="consultation.public_number", read_only=True)
     consultation_title = serializers.CharField(source="consultation.title", read_only=True)
+    client_payment_details = serializers.CharField(read_only=True)
+    proof_attachment_id = serializers.IntegerField(read_only=True, allow_null=True)
+    recipient_payment_details = serializers.SerializerMethodField()
 
     class Meta:
         model = Payment
         fields = (
             "id", "consultation_id", "consultation_number", "consultation_title",
             "amount", "currency", "method", "provider", "provider_ref", "status", "created_at",
+            "client_payment_details", "proof_attachment_id", "recipient_payment_details",
         )
+
+    def get_recipient_payment_details(self, payment):
+        from lawyers.models import LawyerProfile, PayoutProfile
+        recipient_id = payment.consultation.lawyer_id
+        profile = LawyerProfile.objects.filter(user_id=recipient_id).first() if recipient_id else None
+        if profile and profile.office_id:
+            recipient_id = profile.office.owner_id
+        payout = PayoutProfile.objects.filter(user_id=recipient_id, confirmed_by_user=True).first() if recipient_id else None
+        if not payout:
+            return None
+        return {
+            "method": payout.method,
+            "accountName": payout.account_name,
+            "accountNumber": payout.account_number,
+            "bankName": payout.bank_name,
+            "iban": payout.iban,
+            "cardNumber": payout.card_number,
+            "cardExpiry": payout.card_expiry,
+        }
 
 
 class ClientPayments(APIView):

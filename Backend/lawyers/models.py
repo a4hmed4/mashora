@@ -6,6 +6,10 @@ from core.models import EncryptedTextField
 
 
 class LawyerService(models.Model):
+    class ModerationStatus(models.TextChoices):
+        PENDING = "PENDING", "بانتظار اعتماد الإدارة"
+        APPROVED = "APPROVED", "معتمدة"
+        REJECTED = "REJECTED", "مرفوضة"
     BACKGROUNDS = (
         ("#173B63", "كحلي"),
         ("#315B75", "أزرق"),
@@ -19,10 +23,16 @@ class LawyerService(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="legal_services"
     )
     specialty = models.CharField(max_length=20)
+    specialties = ArrayField(models.CharField(max_length=20), default=list, blank=True)
     title = models.CharField(max_length=120)
     details = models.TextField(max_length=2500)
     background_color = models.CharField(max_length=7, choices=BACKGROUNDS, default="#173B63")
     is_active = models.BooleanField(default=True, db_index=True)
+    view_count = models.PositiveIntegerField(default=0)
+    moderation_status = models.CharField(max_length=10, choices=ModerationStatus.choices, default=ModerationStatus.PENDING, db_index=True)
+    rejection_reason = models.CharField(max_length=500, blank=True)
+    moderated_at = models.DateTimeField(null=True, blank=True)
+    moderated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="moderated_lawyer_services")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -31,6 +41,34 @@ class LawyerService(models.Model):
 
     def __str__(self):
         return f"{self.title} — {self.lawyer_id}"
+
+
+class LawyerServiceView(models.Model):
+    service = models.ForeignKey(LawyerService, on_delete=models.CASCADE, related_name="account_views")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="viewed_lawyer_services")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("service", "user"), name="one_service_view_per_account")]
+
+
+class PayoutProfile(models.Model):
+    class Method(models.TextChoices):
+        WALLET = "WALLET", "محفظة إلكترونية"
+        BANK = "BANK", "حساب بنكي"
+        CARD = "CARD", "فيزا"
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="payout_profile")
+    method = models.CharField(max_length=10, choices=Method.choices)
+    account_name = EncryptedTextField()
+    account_number = EncryptedTextField()
+    bank_name = EncryptedTextField(blank=True, default="")
+    iban = EncryptedTextField(blank=True, default="")
+    card_number = EncryptedTextField(blank=True, default="")
+    card_expiry = EncryptedTextField(blank=True, default="")
+    confirmed_by_user = models.BooleanField(default=False)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
 
 class LawyerProfile(models.Model):
@@ -47,6 +85,9 @@ class LawyerProfile(models.Model):
     )
     specialties = ArrayField(models.CharField(max_length=20), default=list)
     bar_number = EncryptedTextField()
+    bar_registration_date = models.DateField(null=True, blank=True)
+    latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
     bar_number_hash = models.CharField(max_length=64, unique=True, null=True, blank=True)
     bar_card_document = models.ForeignKey(
         "accounts.RegistrationDocument", null=True, blank=True, on_delete=models.PROTECT
@@ -77,6 +118,29 @@ class LawyerProfile(models.Model):
 
     def __str__(self):
         return f"Lawyer profile for {self.user}"
+
+
+class LawyerCalendarEvent(models.Model):
+    lawyer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="calendar_events",
+    )
+    title = models.CharField(max_length=200)
+    description = EncryptedTextField(blank=True, default="")
+    start_at = models.DateTimeField()
+    end_at = models.DateTimeField(null=True, blank=True)
+    all_day = models.BooleanField(default=False)
+    reminder_minutes = models.PositiveIntegerField(default=1440)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("start_at", "id")
+        indexes = [models.Index(fields=("lawyer", "start_at"))]
+
+    def __str__(self):
+        return f"{self.title} — {self.lawyer_id}"
 
 
 class LawOffice(models.Model):
@@ -135,6 +199,7 @@ class WithdrawalRequest(models.Model):
     class Method(models.TextChoices):
         BANK = "BANK", "تحويل بنكي"
         WALLET = "WALLET", "محفظة إلكترونية"
+        CARD = "CARD", "فيزا"
 
     class Status(models.TextChoices):
         PENDING = "PENDING", "بانتظار موافقة الإدارة"
@@ -203,6 +268,7 @@ class OfficeWithdrawalRequest(models.Model):
     class Method(models.TextChoices):
         BANK = "BANK", "تحويل بنكي"
         WALLET = "WALLET", "محفظة إلكترونية"
+        CARD = "CARD", "فيزا"
 
     class Status(models.TextChoices):
         PENDING = "PENDING", "بانتظار موافقة الإدارة"

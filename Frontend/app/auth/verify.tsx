@@ -6,7 +6,7 @@ import { BackButton, Button, Card, ErrorNotice, Field, Screen, Text } from "@/co
 import { colors } from "@/theme";
 
 export default function VerifyScreen() {
-  const params = useLocalSearchParams<{ identity?: string; flow?: string }>();
+  const params = useLocalSearchParams<{ identity?: string; flow?: string; name?: string; accountType?: "CLIENT" | "LAWYER" }>();
   const identity = Array.isArray(params.identity) ? params.identity[0] : params.identity ?? "";
   const [code, setCode] = useState("");
   const [loading, setLoading] = useState(false);
@@ -22,9 +22,10 @@ export default function VerifyScreen() {
     setLoading(true);
     setError("");
     try {
-      const session = await api.auth.verifyOtp(identity, normalizedCode);
+      const name = Array.isArray(params.name) ? params.name[0] : params.name;
+      const session = await api.auth.verifyOtp(identity, normalizedCode, name, params.flow === "register" ? params.accountType ?? "CLIENT" : undefined);
       await signIn(session);
-      router.replace(params.flow === "register" ? { pathname: "/auth/register", params: { privacyAccepted: "true" } } : "/(tabs)");
+      router.replace(params.flow === "register" ? { pathname: "/(tabs)/profile", params: { complete: "true", accountType: params.accountType ?? "CLIENT" } } : "/(tabs)");
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : "تعذر التحقق من الرمز.");
     } finally {

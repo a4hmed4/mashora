@@ -7,7 +7,7 @@ import { ConsultationCard } from "@/components/consultation-card";
 import { LawyerFeedCard } from "@/components/lawyer-feed-card";
 import { Button, Card, EmptyState, ErrorNotice, Screen, Text, TopBar, specialtyLabel } from "@/components/ui";
 import { formatNumber } from "@/format";
-import type { Consultation, LawyerFeedItem, LawyerProfile, Specialty } from "@/types/api";
+import type { Consultation, LawyerFeedItem, LawyerProfile, LawyerService, Specialty } from "@/types/api";
 import { colors, radii, spacing } from "@/theme";
 import LawOfficeDashboard from "../law-office";
 import AdminScreen from "../admin";
@@ -27,6 +27,7 @@ export default function HomeScreen() {
   const [clientCases, setClientCases] = useState<Consultation[]>([]);
   const [feed, setFeed] = useState<LawyerFeedItem[]>([]);
   const [lawyerProfile, setLawyerProfile] = useState<LawyerProfile | null>(null);
+  const [lawyerServices, setLawyerServices] = useState<LawyerService[]>([]);
   const [specialty, setSpecialty] = useState<Specialty | undefined>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -37,9 +38,15 @@ export default function HomeScreen() {
     setError("");
     try {
       if (isLawyer) {
-        const [result, profile] = await Promise.all([api.consultations.feed(specialty), api.lawyer.profile()]);
-        setFeed(result.results);
+        const [profile, services] = await Promise.all([api.lawyer.profile(), api.services.list()]);
         setLawyerProfile(profile);
+        setLawyerServices(user?.isVerified ? services.results : []);
+        if (user?.isVerified && profile.isActive) {
+          const result = await api.consultations.feed(specialty);
+          setFeed(result.results);
+        } else {
+          setFeed([]);
+        }
       } else if (user?.role === "CLIENT") {
         const result = await api.consultations.mine();
         setClientCases(result.results.slice(0, 3));
@@ -49,10 +56,14 @@ export default function HomeScreen() {
     } finally {
       setLoading(false);
     }
-  }, [isLawyer, specialty, user?.role]);
+  }, [isLawyer, specialty, user?.role, user?.isVerified]);
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
+  if (user?.role === "LAW_OFFICE" && !user.isVerified) return <Screen>
+    <TopWelcome name={user?.name ?? ""} />
+    <Card><Text size={17} weight="bold">الحساب بانتظار التوثيق</Text><Text color={colors.muted}>أكمل بيانات المكتب وارفع مستندات التوثيق حتى يتم اعتماد الحساب وتفعيل الخدمات والاستشارات.</Text><Button title="إكمال البيانات والتوثيق" onPress={() => router.push("/account/verification")} /></Card>
+  </Screen>;
   if (user?.role === "LAW_OFFICE") return <LawOfficeDashboard />;
   if (user?.role === "ADMIN" || user?.role === "MANAGER") return <AdminScreen />;
 
@@ -139,6 +150,12 @@ export default function HomeScreen() {
           </View>
         </>
       )}
+
+      {isLawyer ? <>
+        <View style={styles.sectionHeader}><View><Text size={18} weight="bold">خدمات المحامين</Text><Text size={12} color={colors.muted}>الخدمات المنشورة على المنصة</Text></View><Pressable onPress={() => router.push("/services/index")}><Text size={13} color={colors.gold} weight="bold">عرض الكل</Text></Pressable></View>
+        {lawyerServices.slice(0, 3).map((service) => <Pressable key={service.id} onPress={() => router.push({ pathname: "/services/[id]", params: { id: String(service.id) } })}><Card style={{ backgroundColor: service.backgroundColor, borderColor: service.backgroundColor }}><Text size={17} color={colors.surface} weight="bold">{service.title}</Text><Text size={12} color="#E7EDF4">اضغط لعرض التفاصيل</Text></Card></Pressable>)}
+        {!lawyerServices.length && !loading ? <Text size={12} color={colors.muted}>لا يوجد خدمات.</Text> : null}
+      </> : null}
 
       <View style={styles.sectionHeader}>
         <View>

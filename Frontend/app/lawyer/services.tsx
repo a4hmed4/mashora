@@ -18,7 +18,7 @@ export default function LawyerServicesScreen() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [title, setTitle] = useState("");
   const [details, setDetails] = useState("");
-  const [specialty, setSpecialty] = useState<Specialty>("CIVIL");
+  const [selectedSpecialties, setSelectedSpecialties] = useState<Specialty[]>(["CIVIL"]);
   const [backgroundColor, setBackgroundColor] = useState(backgrounds[0]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -31,15 +31,15 @@ export default function LawyerServicesScreen() {
   }, []);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
-  const reset = () => { setEditingId(null); setTitle(""); setDetails(""); setSpecialty("CIVIL"); setBackgroundColor(backgrounds[0]); };
-  const edit = (service: LawyerService) => { setEditingId(service.id); setTitle(service.title); setDetails(service.details); setSpecialty(service.specialty); setBackgroundColor(service.backgroundColor); };
+  const reset = () => { setEditingId(null); setTitle(""); setDetails(""); setSelectedSpecialties(["CIVIL"]); setBackgroundColor(backgrounds[0]); };
+  const edit = (service: LawyerService) => { setEditingId(service.id); setTitle(service.title); setDetails(service.details); setSelectedSpecialties(service.specialties?.length ? service.specialties : [service.specialty]); setBackgroundColor(service.backgroundColor); };
   const save = async () => {
     const nextErrors = { ...(title.trim().length < 3 ? { title: "العنوان مطلوب ويجب ألا يقل عن 3 أحرف." } : {}), ...(details.trim().length < 15 ? { details: "أضف تفاصيل لا تقل عن 15 حرفًا." } : {}) };
     setFieldErrors(nextErrors);
     if (Object.keys(nextErrors).length) { setError("راجع الحقول المحددة باللون الأحمر."); return; }
     setLoading(true); setError(""); setNotice("");
     try {
-      const input = { title: title.trim(), details: details.trim(), specialty, backgroundColor };
+      const input = { title: title.trim(), details: details.trim(), specialties: selectedSpecialties, specialty: selectedSpecialties[0], backgroundColor };
       if (editingId) await api.lawyer.updateService(editingId, input);
       else await api.lawyer.createService(input);
       reset(); setNotice("تم حفظ الخدمة."); await load();
@@ -59,21 +59,22 @@ export default function LawyerServicesScreen() {
       <Text size={17} weight="bold">{editingId ? "تعديل الخدمة" : "إنشاء خدمة"}</Text>
       <Field label="اسم الخدمة" placeholder="مثال: مراجعة وصياغة العقود" value={title} onChangeText={(v) => { setTitle(v); setFieldErrors((e) => ({ ...e, title: undefined })); }} maxLength={120} error={fieldErrors.title} style={fieldErrors.title ? { borderColor: colors.red, borderWidth: 1.5 } : undefined} />
       <Field label="تفاصيل الخدمة وما تشمل" placeholder="اشرح للعميل ما الذي سيحصل عليه عند إرسال الاستشارة." value={details} onChangeText={(v) => { setDetails(v); setFieldErrors((e) => ({ ...e, details: undefined })); }} multiline maxLength={2500} error={fieldErrors.details} style={fieldErrors.details ? { borderColor: colors.red, borderWidth: 1.5 } : undefined} />
-      <Text weight="bold">التخصص</Text>
+      <Text weight="bold">مجالات الخدمة (يمكن اختيار أكثر من مجال)</Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.xs }}>
-        {specialties.map((item) => <Pressable key={item.value} onPress={() => setSpecialty(item.value)} style={{ padding: 8, borderRadius: radii.pill, backgroundColor: specialty === item.value ? colors.navy : colors.canvas }}><Text size={12} color={specialty === item.value ? colors.surface : colors.ink}>{item.label}</Text></Pressable>)}
+        {specialties.map((item) => { const selected = selectedSpecialties.includes(item.value); return <Pressable key={item.value} onPress={() => setSelectedSpecialties((current) => selected ? current.filter((value) => value !== item.value) : [...current, item.value])} style={{ padding: 8, borderRadius: radii.pill, backgroundColor: selected ? colors.navy : colors.canvas }}><Text size={12} color={selected ? colors.surface : colors.ink}>{selected ? "✓ " : ""}{item.label}</Text></Pressable>; })}
       </View>
       <Text weight="bold">خلفية بطاقة الخدمة</Text>
       <View style={{ flexDirection: "row", gap: spacing.sm }}>
         {backgrounds.map((color) => <Pressable key={color} onPress={() => setBackgroundColor(color)} style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: color, borderWidth: backgroundColor === color ? 3 : 0, borderColor: colors.gold }} />)}
       </View>
-      <Button title={editingId ? "حفظ التعديل" : "إنشاء الخدمة"} loading={loading} onPress={() => void save()} />
+      <Button title={editingId ? "حفظ التعديل" : "إنشاء الخدمة"} loading={loading} disabled={!selectedSpecialties.length} onPress={() => void save()} />
       {editingId ? <Button title="إلغاء التعديل" variant="outline" onPress={reset} /> : null}
     </Card>
     <Text size={17} weight="bold">البطاقات المنشأة</Text>
     {services.map((service) => <View key={service.id} style={{ backgroundColor: service.backgroundColor, borderRadius: radii.md, padding: spacing.md, gap: spacing.xs }}>
       <Text size={17} color={colors.surface} weight="bold">{service.title}</Text>
-      <Text size={12} color="#E6ECF3">{specialties.find((item) => item.value === service.specialty)?.label} · {service.isActive ? "ظاهرة للعملاء" : "متوقفة"}</Text>
+      <Text size={12} color="#E6ECF3">{(service.specialties ?? [service.specialty]).map((value) => specialties.find((item) => item.value === value)?.label).join("، ")} · {service.moderationStatus === "PENDING" ? "بانتظار اعتماد الإدارة" : service.moderationStatus === "REJECTED" ? "مرفوضة" : service.isActive ? "معتمدة وظاهرة للعملاء" : "متوقفة"}</Text>
+      {service.rejectionReason ? <Text size={12} color="#FFE0E0">سبب الرفض: {service.rejectionReason}</Text> : null}
       <Text size={13} color={colors.surface} numberOfLines={2}>{service.details}</Text>
       <View style={{ flexDirection: "row", gap: spacing.sm }}><Button title="تعديل" variant="secondary" onPress={() => edit(service)} />{service.isActive ? <Button title="إيقاف" variant="outline" onPress={() => archive(service)} /> : null}</View>
     </View>)}

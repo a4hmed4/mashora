@@ -2,12 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import { router } from "expo-router";
 import { Pressable, StyleSheet, View } from "react-native";
 import { api, ApiError, cursorFromNext } from "@/api/client";
+import { useAuth } from "@/auth/AuthProvider";
 import { BackButton, Button, Card, EmptyState, ErrorNotice, Screen, Text, TopBar } from "@/components/ui";
 import { formatDateTime } from "@/format";
 import type { Notification } from "@/types/api";
 import { colors } from "@/theme";
 
 export default function NotificationsScreen() {
+  const { user } = useAuth();
   const [items, setItems] = useState<Notification[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -15,17 +17,19 @@ export default function NotificationsScreen() {
   const [moreLoading, setMoreLoading] = useState(false);
 
   const load = useCallback(async () => {
+    if (!user) return;
     setError("");
     try {
       const page = await api.notifications.list();
       setItems(page.results);
       setNext(page.next);
+      await api.notifications.readAll();
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : "تعذر تحميل الإشعارات.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [user]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -48,6 +52,7 @@ export default function NotificationsScreen() {
     <Screen>
       <TopBar title="الإشعارات" subtitle="آخر التحديثات المتعلقة باستشاراتك" trailing={<BackButton fallback="/(tabs)" />} />
       {error ? <ErrorNotice message={error} /> : null}
+      {error ? <Button title="إعادة المحاولة" variant="outline" onPress={() => { setLoading(true); void load(); }} /> : null}
       {!items.length && !loading ? <EmptyState title="لا توجد إشعارات جديدة" hint="سنخبرك هنا عند وصول تحديث مهم." /> : null}
       {items.map((item) => (
         <Card key={item.id}>

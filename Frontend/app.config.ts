@@ -10,12 +10,12 @@ const config: ExpoConfig = {
   plugins: [
     "expo-router",
     "expo-secure-store",
-    ["expo-audio", { microphonePermission: "يسمح هذا التطبيق بتسجيل ملاحظات صوتية للمحادثة القانونية." }],
     ["expo-image-picker", {
       cameraPermission: "يسمح مشوري بالتقاط صور بطاقات الهوية والمستندات القانونية.",
       photosPermission: "يسمح مشوري باختيار صور بطاقات الهوية والمستندات القانونية.",
     }],
     "expo-notifications",
+    ["expo-location", { locationWhenInUsePermission: "يستخدم مشوري موقعك لعرض المحامين القريبين منك." }],
   ],
   experiments: { typedRoutes: true },
   android: { package: "com.mashora.mobile" },

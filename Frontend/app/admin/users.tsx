@@ -5,9 +5,10 @@ import { BackButton, Button, Card, EmptyState, ErrorNotice, Field, Screen, Text,
 import { formatDateTime } from "@/format";
 import type { AdminUserRecord, Page, UserRole } from "@/types/api";
 import { colors, spacing } from "@/theme";
-import { View } from "react-native";
+import { Alert, View } from "react-native";
 import { Pressable } from "react-native";
 import { AdminUserProfileModal } from "@/components/admin-user-profile-modal";
+import { useAuth } from "@/auth/AuthProvider";
 
 const roles: Array<{ value?: UserRole; label: string }> = [
   { label: "الكل" }, { value: "CLIENT", label: "عملاء" }, { value: "LAWYER", label: "محامون" },
@@ -16,6 +17,7 @@ const roles: Array<{ value?: UserRole; label: string }> = [
 const roleNames: Record<UserRole, string> = { CLIENT: "عميل", LAWYER: "محامٍ", LAW_OFFICE: "مكتب محاماة", MANAGER: "مدير", ADMIN: "مدير النظام" };
 
 export default function AdminUsersScreen() {
+  const { user: currentUser } = useAuth();
   const [role, setRole] = useState<UserRole | undefined>();
   const [verified, setVerified] = useState<"ALL" | "true" | "false">("ALL");
   const [search, setSearch] = useState("");
@@ -35,6 +37,7 @@ export default function AdminUsersScreen() {
   }, [role, search, verified]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
   const loadMore = () => { const cursor = cursorFromNext(next); if (cursor && !loading) void load(cursor, true); };
+  const deleteUser = (item: AdminUserRecord) => Alert.alert("حذف المستخدم", `سيتم تعطيل حساب ${item.name || "هذا المستخدم"} وإلغاء جلساته مع الاحتفاظ بالسجلات القانونية والمالية.`, [{ text: "رجوع", style: "cancel" }, { text: "حذف", style: "destructive", onPress: () => void api.admin.deleteUser(item.id).then(() => setUsers((current) => current.filter((candidate) => candidate.id !== item.id))).catch((caught) => setError(caught instanceof ApiError ? caught.message : "تعذر حذف المستخدم.")) }]);
   return <Screen>
     <TopBar title="مستخدمو المنصة" subtitle="عرض الحسابات حسب النوع والحالة" trailing={<BackButton fallback="/(tabs)/admin-dashboard" />} />
     <Field label="بحث برقم الهاتف أو البريد" value={search} onChangeText={setSearch} autoCapitalize="none" onSubmitEditing={() => void load()} returnKeyType="search" />
@@ -49,8 +52,10 @@ export default function AdminUsersScreen() {
       <Text size={12} color={colors.muted}>{roleNames[item.role]} · {item.phone || item.email || "دون وسيلة اتصال"}</Text>
       <Text size={12} color={item.accountStatus === "ACTIVE" ? colors.green : colors.orange}>{statusLabel(item.accountStatus)} · {item.isActive ? "حساب الدخول فعال" : "حساب الدخول موقوف"}</Text>
       <Text size={12} color={item.isVerified ? colors.green : colors.orange} weight="bold">{item.isVerified ? "✓ موثق ومعتمد" : "○ غير موثق — بانتظار اكتمال البيانات أو اعتماد الإدارة"}</Text>
+      {item.needsDataReview ? <Text size={12} color={colors.orange} weight="bold">الحساب معطل مؤقتًا لمراجعة البيانات</Text> : null}
       <Text size={11} color={colors.muted}>تاريخ التسجيل: {formatDateTime(item.dateJoined)}</Text>
       <Text size={11} color={colors.navy} weight="bold">اضغط لعرض الملف الشخصي والتوثيقات ←</Text>
+      {currentUser?.role === "ADMIN" && item.role !== "ADMIN" && item.role !== "MANAGER" ? <Button title="حذف الحساب" variant="outline" onPress={() => deleteUser(item)} /> : null}
     </Card></Pressable>)}
     {!users.length && !loading ? <EmptyState title="لا توجد حسابات مطابقة" hint="جرّب تغيير البحث أو نوع الحساب." /> : null}
     {loading ? <Text color={colors.muted}>جارٍ تحميل الحسابات…</Text> : null}

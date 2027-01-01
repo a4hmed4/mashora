@@ -5,6 +5,7 @@ import re
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -58,18 +59,22 @@ class AccountRegistrationView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         user = request.user
-        if user.role != User.Role.CLIENT or IdentityProfile.objects.filter(user=user).exists():
+        account_type = data["account_type"]
+        expected_role = {
+            "CLIENT": User.Role.CLIENT,
+            "LAWYER": User.Role.LAWYER,
+        }[account_type]
+        # A freshly verified OTP starts as CLIENT for backward compatibility; allow
+        # that incomplete bootstrap account to become the role selected in the form.
+        if user.role not in (User.Role.CLIENT, expected_role) or IdentityProfile.objects.filter(user=user).exists():
             raise Conflict("رقم الهاتف مستخدم بالفعل وله حساب مسجل. سجّل الدخول إلى الحساب الحالي.", code="PHONE_ALREADY_USED")
 
-        account_type = data["account_type"]
-        if account_type == "LAW_OFFICE" and hasattr(user, "law_office"):
-            raise Conflict("تم إرسال طلب تسجيل المكتب من قبل")
         if account_type == "LAWYER" and hasattr(user, "lawyer_profile"):
             raise Conflict("تم إرسال طلب تسجيل المحامي من قبل")
 
         try:
             with transaction.atomic():
-                if account_type in {"CLIENT", "LAWYER", "LAW_OFFICE"}:
+                if account_type in {"CLIENT", "LAWYER"}:
                     national_id_hash = _digest(data["national_id"])
                     if IdentityProfile.objects.filter(national_id_hash=national_id_hash).exclude(
                         user=user
@@ -126,6 +131,8 @@ class AccountRegistrationView(APIView):
                             raise ValidationError(
                                 {"officeRegistrationNumber": "المكتب غير موجود أو غير مفعل"}
                             )
+                        if data.get("office_name", "").strip().casefold() != office.legal_name.strip().casefold():
+                            raise ValidationError({"officeName": "اسم المكتب لا يطابق رقم المكتب"})
                     user.role = User.Role.LAWYER
                     user.save(update_fields=["name", "role"])
                     LawyerProfile.objects.create(
@@ -134,6 +141,7 @@ class AccountRegistrationView(APIView):
                         years_experience=data["years_experience"],
                         practice_address=data["practice_address"].strip(),
                         bar_number=data["bar_number"].strip(),
+                        bar_registration_date=data["bar_registration_date"],
                         bar_number_hash=bar_hash,
                         bar_card_document=bar_document,
                         office=office,
@@ -144,33 +152,7 @@ class AccountRegistrationView(APIView):
                     message = "تم إرسال طلبك للمراجعة، ولن يظهر حسابك قبل اعتماده"
 
                 else:
-                    registration_hash = _digest(data["registration_number"])
-                    if LawOffice.objects.filter(
-                        registration_number_hash=registration_hash
-                    ).exists():
-                        raise Conflict("رقم تسجيل المكتب مستخدم بالفعل")
-                    license_attachment = _verified_attachment(
-                        user, data["office_license_attachment_id"]
-                    )
-                    license_document = _save_registration_document(
-                        user, RegistrationDocument.Kind.OFFICE_LICENSE, license_attachment
-                    )
-                    user.role = User.Role.LAW_OFFICE
-                    user.name = data["name"].strip()
-                    user.save(update_fields=["name", "role"])
-                    LawOffice.objects.create(
-                        owner=user,
-                        legal_name=data["legal_name"].strip(),
-                        registration_number=data["registration_number"].strip(),
-                        registration_number_hash=registration_hash,
-                        address=data["office_address"].strip(),
-                        phone=data["office_phone"],
-                        license_document=license_document,
-                        is_approved=False,
-                        is_active=False,
-                    )
-                    status = "PENDING_ADMIN_APPROVAL"
-                    message = "تم إرسال طلب تسجيل المكتب للمراجعة"
+                    raise ValidationError({"accountType": "نوع الحساب يجب أن يكون عميلًا أو محاميًا."})
 
                 AuditLog.objects.create(
                     actor=user,
@@ -210,7 +192,11 @@ class VerificationSubmissionView(APIView):
                 "selfieRightAttachmentId": identity.selfie_right_id,
             }
             request.user.name = data["name"].strip()
-            request.user.save(update_fields=("name",))
+            request.user.needs_data_review = False
+            request.user.deactivated_at = None
+            request.user.deactivation_reason = ""
+            request.user.is_active = True
+            request.user.save(update_fields=("name", "needs_data_review", "deactivated_at", "deactivation_reason", "is_active"))
             identity.national_id = data["national_id"]
             identity.national_id_hash = national_id_hash
             identity.address = data["address"].strip()
@@ -242,11 +228,14 @@ class VerificationSubmissionView(APIView):
                 bar_attachment = _verified_attachment(request.user, data["bar_card_attachment_id"])
                 profile = LawyerProfile.objects.select_for_update().get(user=request.user)
                 profile.practice_address = data["practice_address"].strip()
+                profile.bar_registration_date = data["bar_registration_date"]
+                profile.latitude = data.get("latitude")
+                profile.longitude = data.get("longitude")
                 document = _save_registration_document(request.user, RegistrationDocument.Kind.LAWYER_BAR_CARD, bar_attachment)
                 profile.bar_card_document = document
                 profile.is_active = False
                 profile.review_status = LawyerProfile.ReviewStatus.PENDING
-                profile.save(update_fields=("bar_card_document", "practice_address", "is_active", "review_status"))
+                profile.save(update_fields=("bar_card_document", "practice_address", "bar_registration_date", "latitude", "longitude", "is_active", "review_status"))
             elif request.user.role == User.Role.LAW_OFFICE:
                 office = LawOffice.objects.select_for_update().get(owner=request.user)
                 registration_hash = _digest(data["registration_number"])
@@ -338,16 +327,28 @@ class LawOfficeLawyersView(APIView):
         # The configured camel-case parser normalizes barNumber to bar_number.
         bar_number = str(request.data.get("bar_number", request.data.get("barNumber", ""))).strip()
         errors = {}
-        if len(name) < 2:
+        existing_requested = bool(request.data.get("existing", request.data.get("registered", False)))
+        if not existing_requested and len(name) < 2:
             errors["name"] = "أدخل اسم المحامي من حرفين على الأقل"
         if not re.fullmatch(r"01\d{9}", phone):
             errors["phone"] = "رقم الهاتف يجب أن يكون مصريًا ويبدأ بـ 01 ويتكون من 11 رقمًا"
-        if len(bar_number) < 3:
+        if not existing_requested and len(bar_number) < 3:
             errors["barNumber"] = "أدخل رقم كارنيه صحيحًا"
         if errors:
             raise ValidationError(errors)
         bar_hash = _digest(bar_number)
-        if User.objects.filter(phone=phone).exists():
+        existing = User.objects.filter(phone=phone).first()
+        if existing_requested and not existing:
+            raise ValidationError({"phone": "لا يوجد حساب محامٍ مسجل بهذا الرقم"})
+        if existing:
+            existing_profile = LawyerProfile.objects.filter(user=existing).first()
+            if existing.role == User.Role.LAWYER and existing_profile and existing_profile.office_id is None:
+                existing_profile.office = office
+                existing_profile.is_active = False
+                existing_profile.review_status = LawyerProfile.ReviewStatus.PENDING
+                existing_profile.save(update_fields=("office", "is_active", "review_status"))
+                AuditLog.objects.create(actor=request.user, action="law_office.lawyer.attached", object_type="LawyerProfile", object_id=str(existing.pk))
+                return Response({"id": str(existing.pk), "name": existing.name, "phone": existing.phone, "reviewStatus": existing_profile.review_status, "isActive": existing_profile.is_active, "pendingAdminApproval": True}, status=202)
             raise Conflict("رقم الهاتف مستخدم بالفعل في حساب آخر", code="PHONE_ALREADY_USED")
         if LawyerProfile.objects.filter(bar_number_hash=bar_hash).exists():
             raise Conflict("رقم كارنيه المحاماة مستخدم بالفعل", code="BAR_NUMBER_ALREADY_USED")
@@ -356,6 +357,20 @@ class LawOfficeLawyersView(APIView):
             LawyerProfile.objects.create(user=lawyer, office=office, bar_number=bar_number, bar_number_hash=bar_hash, review_status=LawyerProfile.ReviewStatus.PENDING, is_active=False)
             AuditLog.objects.create(actor=request.user, action="law_office.lawyer.invited", object_type="LawyerProfile", object_id=str(lawyer.pk))
         return Response({"id": str(lawyer.pk), "name": lawyer.name, "phone": lawyer.phone, "reviewStatus": "PENDING", "isActive": False}, status=201)
+
+
+class LawOfficeRemoveLawyerView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, lawyer_id):
+        if request.user.role != User.Role.LAW_OFFICE:
+            raise PermissionDenied("هذه الخدمة متاحة لمكاتب المحاماة فقط")
+        office = get_object_or_404(LawOffice, owner=request.user)
+        profile = get_object_or_404(LawyerProfile, user_id=lawyer_id, office=office)
+        profile.office = None
+        profile.save(update_fields=("office",))
+        AuditLog.objects.create(actor=request.user, action="law_office.lawyer.removed", object_type="LawyerProfile", object_id=str(lawyer_id))
+        return Response(status=204)
 
 
 class LawOfficeActivateLawyerView(APIView):

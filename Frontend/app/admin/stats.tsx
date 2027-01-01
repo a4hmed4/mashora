@@ -11,8 +11,8 @@ import { buildReportHtml, exportReportPdf, moneyText, reportTimestamp, type Repo
 import { colors, spacing } from "@/theme";
 
 type Period = AdminAnalytics["period"];
-type ChartType = "column" | "line" | "pie";
-type ChartSeries = { label: string; color: string; values: number[] };
+export type ChartType = "column" | "line" | "pie";
+export type ChartSeries = { label: string; color: string; values: number[] };
 const presetPeriods: Array<{ key: Exclude<Period, "custom">; label: string }> = [
   { key: "1m", label: "آخر شهر" }, { key: "6m", label: "٦ أشهر" }, { key: "1y", label: "سنة" }, { key: "all", label: "منذ البداية" },
 ];
@@ -155,7 +155,7 @@ function buildCharts(points: AdminAnalyticsPoint[], specialties: Array<{ special
 
 function periodLabel(period: Period, range: { from: string; to: string } | null) { return period === "custom" && range ? `${range.from} إلى ${range.to}` : presetPeriods.find((item) => item.key === period)?.label ?? "الفترة"; }
 function changeText(value: number) { return `${value > 0 ? "↑ +" : value < 0 ? "↓ " : "→ "}${value.toFixed(1)}% مقارنة بالفترة السابقة`; }
-function ChartPanel({ title, labels, series, type: initialType, money }: { title: string; labels: string[]; series: ChartSeries[]; type: ChartType; money: boolean }) {
+export function ChartPanel({ title, labels, series, type: initialType, money }: { title: string; labels: string[]; series: ChartSeries[]; type: ChartType; money: boolean }) {
   const [type, setType] = useState<ChartType>(initialType);
   const [percentage, setPercentage] = useState(false);
   const plottedSeries = percentage ? series.map((item) => ({ ...item, values: item.values.map((value, index) => {

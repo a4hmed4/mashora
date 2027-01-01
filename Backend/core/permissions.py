@@ -91,6 +91,28 @@ class IsClientLawyerOrOffice(IsRole):
     roles = (User.Role.CLIENT, User.Role.LAWYER, User.Role.LAW_OFFICE)
 
 
+class IsVerifiedRole(IsRole):
+    def has_permission(self, request, view):
+        return super().has_permission(request, view) and account_is_verified(request.user)
+
+
+class IsVerifiedAccount(BasePermission):
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated and account_is_verified(request.user))
+
+
+class IsVerifiedClient(IsVerifiedRole):
+    roles = (User.Role.CLIENT,)
+
+
+class IsVerifiedLawyer(IsVerifiedRole):
+    roles = (User.Role.LAWYER,)
+
+
+class IsVerifiedLawOffice(IsVerifiedRole):
+    roles = (User.Role.LAW_OFFICE,)
+
+
 class IsConsultationParticipant(BasePermission):
     def has_object_permission(self, request, view, obj):
         return (

@@ -9,10 +9,62 @@ from .models import (
     LawyerProfile,
     LawOffice,
     LawyerService,
+    LawyerCalendarEvent,
+    PayoutProfile,
     OfficeEarning,
     OfficeWithdrawalRequest,
     WithdrawalRequest,
 )
+
+
+class LawyerCalendarEventSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = LawyerCalendarEvent
+        fields = ("id", "title", "description", "start_at", "end_at", "all_day", "reminder_minutes", "created_at", "updated_at")
+        read_only_fields = ("id", "created_at", "updated_at")
+
+    def validate_title(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("اكتب عنوان الموعد.")
+        return value.strip()
+
+    def validate(self, attrs):
+        start_at = attrs.get("start_at", getattr(self.instance, "start_at", None))
+        end_at = attrs.get("end_at", getattr(self.instance, "end_at", None))
+        if end_at and start_at and end_at <= start_at:
+            raise serializers.ValidationError({"end_at": "يجب أن يكون وقت الانتهاء بعد وقت البداية."})
+        reminder_minutes = attrs.get("reminder_minutes", getattr(self.instance, "reminder_minutes", 1440))
+        if reminder_minutes not in (0, 15, 30, 60, 180, 1440, 2880):
+            raise serializers.ValidationError({"reminder_minutes": "اختر فترة تذكير صحيحة."})
+        return attrs
+
+
+class PayoutProfileSerializer(serializers.ModelSerializer):
+    cvv = serializers.RegexField(r"^\d{3,4}$", write_only=True, required=False)
+    class Meta:
+        model = PayoutProfile
+        fields = ("method", "account_name", "account_number", "bank_name", "iban", "card_number", "card_expiry", "cvv", "confirmed_by_user", "confirmed_at", "updated_at")
+        read_only_fields = ("confirmed_at", "updated_at")
+
+    def validate(self, attrs):
+        if not attrs.get("confirmed_by_user", getattr(self.instance, "confirmed_by_user", False)):
+            raise serializers.ValidationError({"confirmedByUser": "يجب تأكيد صحة بيانات التحويل قبل الحفظ."})
+        method = attrs.get("method", getattr(self.instance, "method", None))
+        if method == PayoutProfile.Method.BANK and not (attrs.get("iban", getattr(self.instance, "iban", "")) or attrs.get("account_number", getattr(self.instance, "account_number", ""))):
+            raise serializers.ValidationError({"iban": "أدخل رقم الحساب أو IBAN للحساب البنكي."})
+        if method == PayoutProfile.Method.CARD and not attrs.get("cvv"):
+            raise serializers.ValidationError({"cvv": "أدخل CVV للتحقق من البطاقة، ولن يتم تخزينه."})
+        if method == PayoutProfile.Method.CARD and not (attrs.get("card_number", getattr(self.instance, "card_number", "")) and attrs.get("card_expiry", getattr(self.instance, "card_expiry", ""))):
+            raise serializers.ValidationError({"cardNumber": "أدخل رقم الفيزا وتاريخ انتهائها."})
+        return attrs
+
+    def create(self, validated_data):
+        validated_data.pop("cvv", None)
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        validated_data.pop("cvv", None)
+        return super().update(instance, validated_data)
 
 
 class LawyerProfileSerializer(serializers.ModelSerializer):
@@ -39,6 +91,7 @@ class LawyerProfileSerializer(serializers.ModelSerializer):
             "name",
             "bio",
             "credential_title",
+            "bar_registration_date",
             "practice_address",
             "specialties",
             "services",
@@ -130,23 +183,46 @@ class LawyerServiceSerializer(serializers.ModelSerializer):
     lawyer_verified = serializers.SerializerMethodField()
     office_name = serializers.SerializerMethodField()
     lawyer_freelance = serializers.SerializerMethodField()
+    provider_type = serializers.SerializerMethodField()
     lawyer_address = serializers.SerializerMethodField()
+    consultation_count = serializers.SerializerMethodField()
     specialty = serializers.ChoiceField(choices=("CRIMINAL", "CIVIL", "FAMILY", "COMMERCIAL", "REAL_ESTATE", "LABOR"))
+    specialties = serializers.ListField(
+        child=serializers.ChoiceField(choices=("CRIMINAL", "CIVIL", "FAMILY", "COMMERCIAL", "REAL_ESTATE", "LABOR")),
+        required=False, allow_empty=False,
+    )
 
     class Meta:
         model = LawyerService
         fields = (
-            "id", "lawyer_id", "lawyer_name", "office_name", "lawyer_freelance",
-            "lawyer_rating_avg", "lawyer_verified", "lawyer_address", "title", "details", "specialty",
-            "background_color", "is_active", "created_at", "updated_at",
+            "id", "lawyer_id", "lawyer_name", "office_name", "provider_type", "lawyer_freelance",
+            "lawyer_rating_avg", "lawyer_verified", "lawyer_address", "title", "details", "specialty", "specialties",
+            "background_color", "is_active", "view_count", "consultation_count", "moderation_status", "rejection_reason", "created_at", "updated_at",
         )
-        read_only_fields = ("id", "lawyer_id", "lawyer_name", "office_name", "lawyer_freelance", "lawyer_rating_avg", "lawyer_verified", "lawyer_address", "created_at", "updated_at")
+        read_only_fields = ("id", "lawyer_id", "lawyer_name", "office_name", "lawyer_freelance", "lawyer_rating_avg", "lawyer_verified", "lawyer_address", "view_count", "consultation_count", "moderation_status", "rejection_reason", "created_at", "updated_at")
 
     def validate_title(self, value):
         value = value.strip()
         if len(value) < 3:
             raise serializers.ValidationError("عنوان الخدمة قصير جدًا.")
         return value
+
+    def validate(self, attrs):
+        selected = attrs.get("specialties")
+        if selected is None:
+            selected = [attrs.get("specialty")] if attrs.get("specialty") else []
+        selected = list(dict.fromkeys(selected))
+        if not selected:
+            raise serializers.ValidationError({"specialties": "اختر مجالًا واحدًا على الأقل."})
+        attrs["specialties"] = selected
+        attrs["specialty"] = selected[0]
+        return attrs
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["specialties"] = instance.specialties or [instance.specialty]
+        data["specialty"] = data["specialties"][0]
+        return data
 
     def validate_details(self, value):
         value = value.strip()
@@ -160,6 +236,9 @@ class LawyerServiceSerializer(serializers.ModelSerializer):
         except ObjectDoesNotExist:
             return 0
 
+    def get_provider_type(self, service):
+        return "OFFICE" if getattr(service.lawyer, "role", None) == "LAW_OFFICE" else "LAWYER"
+
     def get_lawyer_verified(self, service):
         try:
             profile = service.lawyer.lawyer_profile
@@ -168,6 +247,11 @@ class LawyerServiceSerializer(serializers.ModelSerializer):
             return False
 
     def get_office_name(self, service):
+        if getattr(service.lawyer, "role", None) == "LAW_OFFICE":
+            try:
+                return service.lawyer.law_office.legal_name
+            except ObjectDoesNotExist:
+                return None
         try:
             profile = service.lawyer.lawyer_profile
             return profile.office.legal_name if profile.office_id else None
@@ -192,6 +276,9 @@ class LawyerServiceSerializer(serializers.ModelSerializer):
                 return profile.practice_address
         except ObjectDoesNotExist:
             return ""
+
+    def get_consultation_count(self, service):
+        return service.consultations.count()
 
 
 class RatingSummarySerializer(serializers.ModelSerializer):

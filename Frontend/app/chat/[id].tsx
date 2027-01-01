@@ -1,9 +1,8 @@
 import * as DocumentPicker from "expo-document-picker";
-import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioPlayer, useAudioRecorder, useAudioRecorderState } from "expo-audio";
 import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, TextInput, View, type ScrollViewInstance } from "react-native";
-import { api, ApiError, connectChat, cursorFromNext, uploadFile } from "@/api/client";
+import { api, ApiError, connectChat, cursorFromNext } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { BackButton, ErrorNotice, Screen, StatusPill, Text, TopBar } from "@/components/ui";
 import { formatDateTime } from "@/format";
@@ -28,9 +27,6 @@ export default function ChatScreen() {
   const socket = useRef<WebSocket | null>(null);
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const lastTypingAt = useRef(0);
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const recorderState = useAudioRecorderState(recorder);
-  const audioPlayer = useAudioPlayer(null);
   const { user } = useAuth();
 
   useEffect(() => {
@@ -50,6 +46,15 @@ export default function ChatScreen() {
           if (frame.type === "message:new" && frame.data) {
             const fresh = frame.data as Message;
             setMessages((existing) => existing.some((item) => item.id === fresh.id) ? existing : [...existing, fresh]);
+            const mine = actingLawyerId ? fresh.senderName === consultation?.lawyerName : fresh.senderName === user?.name;
+            if (!mine && currentSocket?.readyState === WebSocket.OPEN) {
+              currentSocket.send(JSON.stringify({ type: "message:delivered", messageId: fresh.id }));
+              currentSocket.send(JSON.stringify({ type: "message:read", messageId: fresh.id }));
+            }
+          }
+          if (frame.type === "message:receipt" && frame.data) {
+            const receipt = frame.data as { messageId: number; delivered?: boolean; read?: boolean };
+            setMessages((existing) => existing.map((item) => item.id === receipt.messageId ? { ...item, delivered: receipt.delivered, read: receipt.read } : item));
           }
           if (frame.type === "consultation:status" && frame.data) {
             const data = frame.data as { status?: Consultation["status"] };
@@ -96,26 +101,20 @@ export default function ChatScreen() {
   const pickAndSendFile = async () => {
     try {
       const picked = await DocumentPicker.getDocumentAsync({
-        type: ["application/pdf", "image/jpeg", "image/png", "audio/mp4", "audio/aac", "audio/webm", "audio/x-m4a"],
+        type: "*/*",
         copyToCacheDirectory: true,
       });
       if (picked.canceled) return;
       const file = picked.assets[0];
       const mimeType = file.mimeType ?? "application/octet-stream";
-      const kind = mimeType === "application/pdf" ? "PDF" : mimeType.startsWith("image/") ? "IMAGE" : "VOICE";
-      const limit = kind === "VOICE" ? 5 * 1024 * 1024 : 10 * 1024 * 1024;
-      if (!file.size || file.size > limit) {
-        setError(kind === "VOICE" ? "الحد الأقصى للملاحظة الصوتية 5 ميجابايت." : "الحد الأقصى للمرفق 10 ميجابايت.");
-        return;
-      }
       setSending(true);
       setError("");
-      const presigned = await api.uploads.presign({ kind, fileName: file.name, mimeType, sizeBytes: file.size });
-      await uploadFile(file.uri, presigned.uploadUrl, mimeType, file.file);
-      await api.uploads.confirm(presigned.attachmentId);
-      await send({ attachmentId: presigned.attachmentId }, true);
+      // Chat accepts every file type. Keep it as a generic document so no
+      // extension or magic-signature validation blocks an attachment.
+      const uploaded = await api.uploads.directUpload(file.uri, file.name, mimeType, "DOCUMENT", "CHAT");
+      await send({ attachmentId: uploaded.attachmentId }, true);
     } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : "تعذر إرفاق الملف.");
+      setError(caught instanceof ApiError ? caught.message : "تعذر رفع الملف للمحادثة.");
     } finally {
       setSending(false);
     }
@@ -147,45 +146,6 @@ export default function ChatScreen() {
       await openFileInApp(result.downloadUrl);
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : "تعذر فتح الملف.");
-    }
-  };
-
-  const toggleRecording = async () => {
-    try {
-      if (recorderState.isRecording) {
-        await recorder.stop();
-        const uri = recorder.uri;
-        if (!uri) throw new Error("تعذر حفظ الملاحظة الصوتية.");
-        const { File } = await import("expo-file-system");
-        const file = new File(uri);
-        if (file.size > 5 * 1024 * 1024) throw new Error("حجم الملاحظة الصوتية يتجاوز 5 ميجابايت.");
-        setSending(true);
-        const presigned = await api.uploads.presign({ kind: "VOICE", fileName: "voice-note.m4a", mimeType: "audio/mp4", sizeBytes: file.size });
-        await uploadFile(uri, presigned.uploadUrl, "audio/mp4");
-        const result = await api.uploads.confirm(presigned.attachmentId);
-        if (!result.verified) throw new Error("تعذر التحقق من الملاحظة الصوتية.");
-        await send({ attachmentId: result.attachmentId }, true);
-      } else {
-        const permission = await AudioModule.requestRecordingPermissionsAsync();
-        if (!permission.granted) throw new Error("اسمح باستخدام الميكروفون لتسجيل ملاحظة صوتية.");
-        await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-        await recorder.prepareToRecordAsync();
-        recorder.record();
-      }
-    } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : caught instanceof Error ? caught.message : "تعذر تسجيل الصوت.");
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const playVoice = async (attachmentId: number) => {
-    try {
-      const result = await api.uploads.download(attachmentId, actingLawyerId);
-      audioPlayer.replace(result.downloadUrl);
-      audioPlayer.play();
-    } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : "تعذر تشغيل الملاحظة الصوتية.");
     }
   };
 
@@ -228,8 +188,11 @@ export default function ChatScreen() {
               <View key={message.id} style={[styles.messageRow, mine ? styles.myRow : styles.otherRow]}>
                 <View style={[styles.bubble, mine ? styles.myBubble : styles.otherBubble]}>
                   {message.text ? <Text color={mine ? colors.surface : colors.ink}>{message.text}</Text> : null}
-                  {message.attachment ? <Pressable onPress={() => void (message.kind === "VOICE" ? playVoice(message.attachment!) : download(message.attachment!))}><Text color={mine ? "#F7D990" : colors.navy} weight="bold">{message.kind === "VOICE" ? "▶ تشغيل الملاحظة الصوتية" : "فتح المرفق"}</Text></Pressable> : null}
-                  <Text size={10} color={mine ? "#D9E3ED" : colors.muted} style={styles.time}>{formatDateTime(message.createdAt)}</Text>
+                  {message.attachment ? <Pressable onPress={() => void download(message.attachment!)}><Text color={mine ? "#F7D990" : colors.navy} weight="bold">فتح المرفق</Text></Pressable> : null}
+                  <View style={styles.messageMeta}>
+                    <Text size={10} color={mine ? "#D9E3ED" : colors.muted}>{formatDateTime(message.createdAt)}</Text>
+                    {mine ? <Text size={12} color={message.read ? "#63B9FF" : message.delivered ? "#D9E3ED" : colors.muted}>{message.read ? "✓✓" : message.delivered ? "✓" : "◷"}</Text> : null}
+                  </View>
                 </View>
               </View>
             );
@@ -248,9 +211,6 @@ export default function ChatScreen() {
         <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={12}>
           <View style={styles.composer}>
             <Pressable disabled={sending} onPress={() => void pickAndSendFile()} style={styles.attachButton}><Text size={20} color={colors.navy}>＋</Text></Pressable>
-            <Pressable disabled={sending} onPress={() => void toggleRecording()} style={[styles.attachButton, recorderState.isRecording && styles.recordingButton]}>
-              <Text size={17} color={recorderState.isRecording ? colors.surface : colors.navy}>{recorderState.isRecording ? "■" : "●"}</Text>
-            </Pressable>
             <TextInput
               placeholder="اكتب رسالتك…"
               placeholderTextColor={colors.muted}
@@ -262,8 +222,8 @@ export default function ChatScreen() {
               textAlign="right"
               style={styles.composerInput}
             />
-            <Pressable disabled={!draft.trim() || sending} onPress={() => void send({ text: draft.trim() })} style={[styles.sendButton, (!draft.trim() || sending) && styles.sendDisabled]}>
-              <Text color={colors.surface} weight="bold">إرسال</Text>
+            <Pressable accessibilityLabel="إرسال الرسالة" disabled={!draft.trim() || sending} onPress={() => void send({ text: draft.trim() })} style={[styles.sendButton, (!draft.trim() || sending) && styles.sendDisabled]}>
+              <Text size={21} color={colors.surface} weight="bold">➤</Text>
             </Pressable>
           </View>
         </KeyboardAvoidingView>
@@ -283,17 +243,17 @@ const styles = StyleSheet.create({
   messages: { flex: 1, backgroundColor: "#EFF3F7", borderRadius: radii.md },
   messageList: { padding: spacing.md, gap: spacing.sm, flexGrow: 1, justifyContent: "flex-end" },
   messageRow: { width: "100%", flexDirection: "row" },
-  myRow: { justifyContent: "flex-start" },
-  otherRow: { justifyContent: "flex-end" },
+  myRow: { justifyContent: "flex-end" },
+  otherRow: { justifyContent: "flex-start" },
   bubble: { maxWidth: "84%", padding: 12, borderRadius: 16, gap: 3 },
   clientRating: { alignSelf: "stretch", backgroundColor: "#FFF9EB", borderWidth: 1, borderColor: colors.gold, borderRadius: radii.md, padding: spacing.md, gap: 5, marginTop: spacing.md },
   myBubble: { backgroundColor: colors.navy, borderBottomRightRadius: 4 },
   otherBubble: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderBottomLeftRadius: 4 },
   time: { alignSelf: "flex-start", marginTop: 2 },
+  messageMeta: { alignSelf: "flex-end", flexDirection: "row", alignItems: "center", gap: 5, marginTop: 2 },
   older: { alignSelf: "center", padding: 6 },
   composer: { flexDirection: "row", gap: 8, alignItems: "flex-end", paddingTop: 8, paddingBottom: 8 },
   attachButton: { width: 43, height: 46, backgroundColor: colors.surface, borderRadius: 14, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.border },
-  recordingButton: { backgroundColor: colors.red, borderColor: colors.red },
   composerInput: { flex: 1, maxHeight: 112, minHeight: 46, borderRadius: 15, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, color: colors.ink, paddingHorizontal: 13, paddingVertical: 12, fontSize: 15, writingDirection: "rtl" },
   sendButton: { height: 46, borderRadius: 14, backgroundColor: colors.navy, paddingHorizontal: 15, alignItems: "center", justifyContent: "center" },
   sendDisabled: { opacity: 0.5 },

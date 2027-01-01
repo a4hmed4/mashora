@@ -1,15 +1,14 @@
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useState } from "react";
-import { Image, Pressable, StyleSheet, View } from "react-native";
+import { Alert, Image, Pressable, StyleSheet, View } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import { useFocusEffect } from "expo-router";
 import { useAuth } from "@/auth/AuthProvider";
-import { api, ApiError, registerForPushNotifications, uploadFile } from "@/api/client";
+import { api, ApiError, getLocalFileSize, registerForPushNotifications, uploadFile } from "@/api/client";
 import { Button, Card, ErrorNotice, Field, Screen, StatusPill, Text, TopBar } from "@/components/ui";
 import type { Consultation, LawyerProfile, Specialty } from "@/types/api";
 import { consultationNumber, formatDateTime, formatEGP } from "@/format";
 import { colors, radii, spacing } from "@/theme";
-import { openFileInApp } from "@/files/openInApp";
 
 const roleLabel: Record<string, string> = {
   CLIENT: "عميل",
@@ -25,7 +24,9 @@ const lawyerSpecialties: Array<{ value: Specialty; label: string }> = [
 ];
 
 export default function ProfileScreen() {
+  const params = useLocalSearchParams<{ complete?: string; accountType?: "CLIENT" | "LAWYER" | "LAW_OFFICE" }>();
   const { user, updateUser, signOut } = useAuth();
+  const needsCompletion = params.complete === "true";
   const [bio, setBio] = useState(user?.bio ?? "");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -39,6 +40,8 @@ export default function ProfileScreen() {
   const [lawyerConsultations, setLawyerConsultations] = useState<Consultation[]>([]);
   const [savingLawyerProfile, setSavingLawyerProfile] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [reactivating, setReactivating] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
   const loadLawyerProfile = useCallback(async () => {
     if (user?.role !== "LAWYER") return;
@@ -107,7 +110,7 @@ export default function ProfileScreen() {
       const asset = picked.assets?.[0];
       if (picked.canceled || !asset) return;
       const mimeType = asset.mimeType ?? "image/jpeg";
-      const sizeBytes = asset.fileSize ?? asset.file?.size ?? (await fetch(asset.uri).then((response) => response.blob())).size;
+      const sizeBytes = await getLocalFileSize(asset.uri, asset.fileSize ?? asset.file?.size);
       if (!sizeBytes || sizeBytes > 10 * 1024 * 1024 || !["image/jpeg", "image/png"].includes(mimeType)) {
         throw new Error("اختر صورة JPG أو PNG لا يتجاوز حجمها 10 ميجابايت.");
       }
@@ -152,6 +155,18 @@ export default function ProfileScreen() {
     router.replace("/auth");
   };
 
+  const deleteAccount = () => Alert.alert(
+    "حذف الحساب نهائيًا",
+    "سيتم حذف بيانات الملف الشخصي والمستندات والإشعارات وبيانات التحويل نهائيًا. لا يمكن التراجع عن العملية.",
+    [
+      { text: "إلغاء", style: "cancel" },
+      { text: "حذف نهائيًا", style: "destructive", onPress: () => {
+        setSaving(true); setError("");
+        void api.auth.deleteAccount().then(async () => { await signOut(); router.replace("/auth"); }).catch((caught) => setError(caught instanceof ApiError ? caught.message : "تعذر حذف الحساب.")).finally(() => setSaving(false));
+      } },
+    ],
+  );
+
   const enableNotifications = async () => {
     setRegisteringPush(true);
     setError("");
@@ -170,18 +185,10 @@ export default function ProfileScreen() {
 
   const accountVerified = Boolean(accountDetails?.isVerified);
 
-  const openAccountFile = async (attachmentId: number) => {
-    try {
-      const file = await api.uploads.download(attachmentId);
-      await openFileInApp(file.downloadUrl);
-    } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : "تعذر فتح مستند الحساب.");
-    }
-  };
-
   return (
     <Screen>
-      <TopBar title="حسابي" subtitle="بياناتك وإعدادات التطبيق" />
+      <TopBar title="حسابي" subtitle="بياناتك وإعدادات التطبيق" trailing={<Pressable onPress={() => setAccountMenuOpen((open) => !open)} hitSlop={12} accessibilityRole="button" accessibilityLabel="قائمة الحساب"><Text size={26} color={colors.navy}>⋮</Text></Pressable>} />
+      {accountMenuOpen ? <Card><Button title="حذف الحساب نهائيًا" variant="outline" loading={saving} onPress={() => { setAccountMenuOpen(false); deleteAccount(); }} /></Card> : null}
       <Card style={styles.profileCard}>
         <Pressable onPress={() => void changeProfilePhoto()} accessibilityRole="button" accessibilityLabel="تغيير صورة الملف الشخصي">
             {profilePhotoUrl ? <Image source={{ uri: profilePhotoUrl }} style={styles.avatarImage} /> : <View style={styles.avatar}><Text size={28} color={colors.gold} weight="bold">{user?.name?.trim().charAt(0) || "م"}</Text></View>}
@@ -196,32 +203,18 @@ export default function ProfileScreen() {
         {user?.phone ? <Text size={13} color={colors.muted}>{user.phone}</Text> : null}
         {user?.email ? <Text size={13} color={colors.muted}>{user.email}</Text> : null}
       </Card>
+      {needsCompletion ? <Card style={{ borderColor: colors.gold, backgroundColor: colors.goldSoft }}><Text size={17} weight="bold">أكمل بيانات حسابك</Text><Text size={12} color={colors.muted}>تم إنشاء الحساب الأساسي. أكمل بيانات {params.accountType === "LAWYER" ? "المحامي" : params.accountType === "LAW_OFFICE" ? "المكتب" : "العميل"} لتفعيل الحساب.</Text><Button title="استكمال البيانات الآن" onPress={() => router.push({ pathname: "/auth/register", params: { privacyAccepted: "true", accountType: params.accountType ?? "CLIENT" } })} /></Card> : null}
+      {user?.needsDataReview ? <Card style={{ borderColor: colors.orange, backgroundColor: colors.orangeSoft }}><Text size={17} weight="bold">مراجعة بيانات الحساب</Text><Text size={12} color={colors.muted}>لم يتم استخدام الحساب لمدة 3 أشهر، لذلك تم إيقافه مؤقتًا. راجع بياناتك أو اتركها كما هي ثم فعّل الحساب.</Text><Button title="البيانات صحيحة — تفعيل الحساب" loading={reactivating} onPress={() => { setReactivating(true); void api.auth.reactivate().then(updateUser).then(() => setNotice("تم تفعيل الحساب بنجاح.")).catch((e) => setError(e instanceof ApiError ? e.message : "تعذر تفعيل الحساب.")).finally(() => setReactivating(false)); }} /><Button title="مراجعة وتحديث البيانات" variant="outline" onPress={() => router.push("/account/verification")} /></Card> : null}
       <Card>
         <Text size={16} weight="bold">بيانات الحساب والتوثيق</Text>
         <Info label="حالة الحساب" value={accountDetails?.accountStatus || "نشط"} />
-        {accountDetails?.identityProfile ? <>
-          <Info label="الرقم القومي" value={accountDetails.identityProfile.nationalId} />
-          <Info label="عنوان السكن" value={accountDetails.identityProfile.address} />
-          <Info label="حالة الهوية" value={accountDetails.identityProfile.verified ? "تم التوثيق" : "قيد المراجعة"} positive={accountDetails.identityProfile.verified} />
-          <Pressable onPress={() => void openAccountFile(accountDetails.identityProfile!.frontAttachmentId)}><Text size={12} color={colors.navy} weight="bold">عرض صورة الهوية الأمامية بأمان</Text></Pressable>
-          {accountDetails.identityProfile.backAttachmentId ? <Pressable onPress={() => void openAccountFile(accountDetails.identityProfile!.backAttachmentId!)}><Text size={12} color={colors.navy} weight="bold">عرض صورة الهوية الخلفية بأمان</Text></Pressable> : null}
-        </> : <Text size={12} color={colors.muted}>بيانات الهوية لم تُستكمل بعد.</Text>}
+        <Text size={12} color={colors.muted}>بيانات الهوية والمستندات محفوظة في تبويب المستندات المنفصل.</Text>
+        <Button title="المستندات والتوثيقات" variant="outline" onPress={() => router.push("/account/documents")} />
         <Info label="رقم الهاتف" value={`${accountDetails?.phone || user?.phone || "غير مسجل"} · ${accountDetails?.phoneVerified ? "موثق" : "غير موثق"}`} positive={Boolean(accountDetails?.phoneVerified)} />
         <Info label="البريد الإلكتروني" value={`${accountDetails?.email || user?.email || "غير مسجل"} · ${accountDetails?.emailVerified ? "موثق" : "غير موثق"}`} positive={Boolean(accountDetails?.emailVerified)} />
         <Text size={12} color={colors.muted}>أكمل أو حدّث بيانات الهوية والعنوان ومقر العمل والمستندات. تُلتقط صور التوثيق بالكاميرا مباشرة.</Text>
         <Button title="إكمال البيانات والتقاط المستندات" variant="outline" onPress={() => router.push("/account/verification")} />
       </Card>
-      {accountDetails?.registrationDocuments?.length ? (
-        <Card>
-          <Text size={16} weight="bold">مستندات التسجيل</Text>
-          {accountDetails.registrationDocuments.map((document, index) => (
-            <Pressable key={`${document.kind}-${index}`} onPress={() => void openAccountFile(document.attachmentId)} style={styles.consultationRow}>
-              <Text weight="medium">{document.kind === "LAWYER_BAR_CARD" ? "كارنيه مزاولة المهنة" : "ترخيص المكتب"}</Text>
-              <Text size={12} color={document.verified ? colors.green : colors.orange}>{document.verified ? "تم التحقق" : "قيد المراجعة"} · عرض آمن</Text>
-            </Pressable>
-          ))}
-        </Card>
-      ) : null}
       {accountDetails?.officeProfile ? (
         <Card>
           <Text size={16} weight="bold">بيانات المكتب</Text>
@@ -233,6 +226,8 @@ export default function ProfileScreen() {
           <Button title="رصيد المكتب والأرباح" onPress={() => router.push("/law-office/earnings")} />
         </Card>
       ) : null}
+      {user?.role === "CLIENT" ? <Card><Text size={16} weight="bold">رصيد العميل</Text><Text size={12} color={colors.muted}>تابع عمليات الدفع والإيصالات الخاصة بكل استشارة.</Text><Button title="فتح صفحة الرصيد" onPress={() => router.push("/(tabs)/payments")} /></Card> : null}
+      {(user?.role === "LAWYER" || user?.role === "LAW_OFFICE") ? <Card><Text size={16} weight="bold">بيانات استلام التحويل</Text><Text size={12} color={colors.muted}>أضف الحساب أو المحفظة التي تستقبل عليها مستحقاتك.</Text><Button title="إدارة بيانات التحويل" variant="outline" onPress={() => router.push("/account/payout-details")} /></Card> : null}
       {user?.role === "LAWYER" && lawyerProfile ? (
         <>
           <Card>
@@ -292,6 +287,7 @@ export default function ProfileScreen() {
       {user?.role === "LAWYER" ? (
         <Button title="الأرباح والسحب" onPress={() => router.push("/lawyer/earnings")} />
       ) : null}
+      {user?.role === "LAW_OFFICE" ? <Button title="رصيد المكتب والأرباح" onPress={() => router.push("/(tabs)/office-wallet")} /> : null}
       {user?.role === "LAWYER" && !lawyerProfile ? (
         <Card>
           <Text weight="bold">الملف المهني غير متاح حاليًا</Text>

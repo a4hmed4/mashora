@@ -30,7 +30,8 @@ export interface User {
   isVerified?: boolean;
   phone?: string | null;
   email?: string | null;
-  accountStatus?: "ACTIVE" | "PENDING_ADMIN_APPROVAL" | "PENDING_OFFICE_APPROVAL" | "REJECTED";
+  accountStatus?: "ACTIVE" | "INACTIVE_REVIEW" | "DELETED" | "PENDING_ADMIN_APPROVAL" | "PENDING_OFFICE_APPROVAL" | "REJECTED";
+  needsDataReview?: boolean;
   dateJoined?: string;
   phoneVerified?: boolean;
   emailVerified?: boolean;
@@ -59,6 +60,7 @@ export interface User {
   registrationAttachmentIds?: { barCardAttachmentId?: number | null; officeLicenseAttachmentId?: number | null };
   lawyerAccount?: {
     barNumber: string;
+    barRegistrationDate?: string | null;
     practiceAddress: string;
     reviewStatus: "PENDING" | "APPROVED" | "REJECTED";
     isActive: boolean;
@@ -80,7 +82,7 @@ export interface AuthSession {
 }
 
 export type RegistrationInput = {
-  accountType: "CLIENT" | "LAWYER" | "LAW_OFFICE";
+  accountType: "CLIENT" | "LAWYER";
   acceptedPrivacy: boolean;
   name: string;
   nationalId: string;
@@ -91,11 +93,16 @@ export type RegistrationInput = {
   selfieLeftAttachmentId: number;
   selfieRightAttachmentId: number;
   specialties?: Specialty[];
+  verified?: boolean;
+  governorate?: string;
+  city?: string;
   barNumber?: string;
+  barRegistrationDate?: string;
   yearsExperience?: number;
   practiceAddress?: string;
   barCardAttachmentId?: number;
   isFreelance?: boolean;
+  officeName?: string;
   officeRegistrationNumber?: string;
   legalName?: string;
   registrationNumber?: string;
@@ -165,11 +172,26 @@ export interface Consultation {
   attachmentIds?: number[];
   status: ConsultationStatus;
   price: number | null;
+  clientBudget?: number | null;
   currency: "EGP" | string;
   lockedAt?: string | null;
   paymentDeadline: string | null;
   paidAt: string | null;
   completedAt: string | null;
+  cancellationReason?: string;
+  revisionRequested?: boolean;
+  revisionReason?: string;
+  createdAt: string;
+}
+
+export interface ConsultationOffer {
+  id: number;
+  lawyer: string;
+  lawyerName: string;
+  lawyerRating?: number | string | null;
+  amount: number;
+  message: string;
+  status: "PROPOSED" | "ACCEPTED" | "REJECTED";
   createdAt: string;
 }
 
@@ -186,6 +208,7 @@ export interface LawyerProfile {
   name: string;
   bio: string;
   credentialTitle: string;
+  barRegistrationDate?: string | null;
   specialties: Specialty[];
   services: string[];
   profileImageId: number | null;
@@ -220,14 +243,32 @@ export interface LawyerService {
   lawyerName: string;
   officeName: string | null;
   lawyerFreelance: boolean;
+  providerType: "LAWYER" | "OFFICE";
   lawyerAddress: string;
   lawyerRatingAvg: number | string;
   lawyerVerified: boolean;
   title: string;
   details: string;
   specialty: Specialty;
+  specialties?: Specialty[];
   backgroundColor: string;
   isActive: boolean;
+  viewCount: number;
+  consultationCount: number;
+  moderationStatus: "PENDING" | "APPROVED" | "REJECTED";
+  rejectionReason: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LawyerCalendarEvent {
+  id: number;
+  title: string;
+  description: string;
+  startAt: string;
+  endAt: string | null;
+  allDay: boolean;
+  reminderMinutes: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -247,7 +288,7 @@ export interface LawyerEarning {
 export interface WithdrawalRequest {
   id: number;
   amount: number;
-  method: "BANK" | "WALLET";
+  method: "BANK" | "WALLET" | "CARD";
   destination: string;
   status: "PENDING" | "APPROVED" | "REJECTED" | "PAID";
   adminNote: string;
@@ -305,7 +346,7 @@ export interface OfficeFinanceSummary {
 
 export type LawyerFeedItem = Pick<
   Consultation,
-  "id" | "publicNumber" | "specialty" | "title" | "description" | "attachmentIds" | "status" | "createdAt"
+  "id" | "publicNumber" | "specialty" | "title" | "description" | "attachmentIds" | "status" | "clientBudget" | "createdAt"
 >;
 
 export interface Payment {
@@ -320,11 +361,36 @@ export interface Payment {
   providerRef: string;
   status: PaymentStatus;
   createdAt: string;
+  clientPaymentDetails?: string;
+  proofAttachmentId?: number | null;
+  recipientPaymentDetails?: PaymentStatusResponse["recipientPaymentDetails"];
 }
 
 export interface PaymentStatusResponse {
   status: PaymentState;
   consultationStatus: ConsultationStatus;
+  recipientPaymentDetails?: {
+    method: "WALLET" | "BANK" | "CARD";
+    accountName: string;
+    accountNumber: string;
+    bankName: string;
+    iban: string;
+    cardNumber: string;
+    cardExpiry: string;
+  };
+}
+
+export interface PayoutProfile {
+  method: "WALLET" | "BANK" | "CARD";
+  accountName: string;
+  accountNumber: string;
+  bankName: string;
+  iban: string;
+  cardNumber: string;
+  cardExpiry: string;
+  confirmedByUser: boolean;
+  confirmedAt: string | null;
+  updatedAt: string;
 }
 
 export interface CheckoutResponse {
@@ -347,6 +413,54 @@ export interface Message {
   text: string;
   attachment: number | null;
   createdAt: string;
+  delivered?: boolean;
+  read?: boolean;
+  voiceDuration?: number | null;
+}
+
+export interface ProfessionalContact {
+  id: string;
+  name: string;
+  role: "LAWYER" | "LAW_OFFICE";
+  location?: string;
+  specialties?: Specialty[];
+  verified?: boolean;
+}
+
+export interface ProfessionalMessage {
+  id: number;
+  senderName: string;
+  text: string;
+  createdAt: string;
+  delivered: boolean;
+  read: boolean;
+}
+
+export interface ProfessionalConversation {
+  id: string;
+  otherUserId: string;
+  otherUserName: string;
+  otherUserRole: "LAWYER" | "LAW_OFFICE";
+  lastMessage: { id: number; text: string; senderName: string; createdAt: string; read: boolean } | null;
+  updatedAt: string;
+}
+
+export interface ProfessionalFileRecord {
+  id: number;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
+  consultation: {
+    id: string;
+    publicNumber: number;
+    title: string;
+    specialty: string;
+    status: string;
+    createdAt: string;
+  };
+  owner: { id: string; name: string; phone: string | null; email: string | null };
+  assignedLawyer: { id: string | null; name: string | null };
 }
 
 export interface Notification {
@@ -455,9 +569,10 @@ export interface AdminFinanceSummary {
   lawyerCommissionPercent: number;
 }
 export interface AdminEarningItem { id: number; kind: "LAWYER_EARNING" | "OFFICE_EARNING"; recipient: string; amount: number; grossAmount: number; platformAmount: number; officeAmount: number; lawyerAmount: number; specialty: Specialty; status: "PENDING" | "AVAILABLE" | "REVERSED"; consultationNumber: number; createdAt: string }
-export interface AdminWithdrawalItem { id: number; kind: "LAWYER_WITHDRAWAL" | "OFFICE_WITHDRAWAL"; recipient: string; amount: number; method: "BANK" | "WALLET"; destination: string; status: "PENDING" | "APPROVED" | "REJECTED" | "PAID"; createdAt: string }
-export interface PlatformWithdrawalItem { id: number; amount: number; method: "BANK" | "WALLET"; destination: string; status: "PENDING" | "PAID" | "REJECTED"; createdBy: string; createdAt: string; paidAt: string | null }
+export interface AdminWithdrawalItem { id: number; kind: "LAWYER_WITHDRAWAL" | "OFFICE_WITHDRAWAL"; recipient: string; amount: number; method: "BANK" | "WALLET" | "CARD"; destination: string; status: "PENDING" | "APPROVED" | "REJECTED" | "PAID"; createdAt: string }
+export interface PlatformWithdrawalItem { id: number; amount: number; method: "BANK" | "WALLET" | "CARD"; destination: string; status: "PENDING" | "PAID" | "REJECTED"; createdBy: string; createdAt: string; paidAt: string | null }
 export interface AdminFinanceData { summary: AdminFinanceSummary; earnings: AdminEarningItem[]; withdrawals: AdminWithdrawalItem[]; platformWithdrawals: PlatformWithdrawalItem[] }
+export interface AdminServiceList { results: LawyerService[] }
 export interface AdminVerificationItem {
   userId: string; name: string; phone: string | null; role: UserRole; phoneVerified: boolean; emailVerified: boolean;
   email: string | null; nationalId: string; address: string; barNumber?: string | null; specialties?: Specialty[]; credentialTitle?: string | null; bio?: string | null; practiceAddress?: string | null; officeName?: string | null; officeRegistrationNumber?: string | null; officePhone?: string | null; officeAddress?: string | null;
@@ -468,7 +583,7 @@ export interface AdminVerificationItem {
   officeLicenseAttachmentId?: number | null;
 }
 
-export interface AdminUserRecord { id: string; name: string; phone: string | null; email: string | null; role: UserRole; isActive: boolean; dateJoined: string; accountStatus: string; isVerified: boolean }
+export interface AdminUserRecord { id: string; name: string; phone: string | null; email: string | null; role: UserRole; isActive: boolean; dateJoined: string; accountStatus: string; isVerified: boolean; needsDataReview?: boolean }
 export interface AdminUserDetail extends AdminUserRecord {
   phoneVerified: boolean; emailVerified: boolean;
   identityProfile: null | { nationalId: string; address: string; verified: boolean; verifiedAt: string | null; idFrontAttachmentId: number; idBackAttachmentId: number | null; selfieFrontAttachmentId: number | null; selfieLeftAttachmentId: number | null; selfieRightAttachmentId: number | null };
@@ -487,12 +602,21 @@ export interface LawOfficeDashboard {
 export interface TransactionRecord {
   id: number;
   consultationId: string;
+  consultationNumber?: number;
+  consultationTitle?: string;
+  clientName?: string;
+  lawyerName?: string | null;
+  consultationStatus?: ConsultationStatus;
   amount: number;
   currency: string;
   method: PaymentMethod;
   provider: string;
   providerRef: string;
   status: PaymentStatus;
+  clientPaymentDetails?: string;
+  clientConfirmedAmount?: boolean;
+  proofAttachmentId?: number | null;
+  proofSubmittedAt?: string | null;
   createdAt: string;
 }
 

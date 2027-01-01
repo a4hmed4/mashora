@@ -3,7 +3,7 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.db.models import Q
 from rest_framework import serializers
 
-from .models import Attachment, Consultation, Rating
+from .models import Attachment, Consultation, ConsultationOffer, Rating
 
 
 class ConsultationSerializer(serializers.ModelSerializer):
@@ -19,6 +19,8 @@ class ConsultationSerializer(serializers.ModelSerializer):
     attachment_ids = serializers.SerializerMethodField()
     lawyer_service_id = serializers.IntegerField(read_only=True, allow_null=True)
     lawyer_service_title = serializers.CharField(source="lawyer_service.title", read_only=True, allow_null=True)
+    cancellation_reason = serializers.CharField(read_only=True)
+    client_budget = serializers.IntegerField(read_only=True, allow_null=True)
 
     class Meta:
         model = Consultation
@@ -43,11 +45,15 @@ class ConsultationSerializer(serializers.ModelSerializer):
             "description",
             "status",
             "price",
+            "client_budget",
             "currency",
             "payment_deadline",
             "locked_at",
             "paid_at",
             "completed_at",
+            "cancellation_reason",
+            "revision_requested",
+            "revision_reason",
             "created_at",
             "attachment_ids",
         ]
@@ -122,11 +128,12 @@ class CreateConsultationSerializer(serializers.ModelSerializer):
     attachment_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1), required=False, write_only=True, max_length=10
     )
+    initial_price = serializers.IntegerField(min_value=100, max_value=5000, write_only=True)
 
     class Meta:
         model = Consultation
-        fields = ["specialty", "title", "description", "attachment_ids", "lawyer_service_id"]
-        extra_kwargs = {"specialty": {"required": True}, "attachment_ids": {"write_only": True}}
+        fields = ["specialty", "initial_price", "title", "description", "attachment_ids", "lawyer_service_id"]
+        extra_kwargs = {"specialty": {"required": True}, "title": {"required": False}, "description": {"required": False}, "attachment_ids": {"write_only": True}}
 
     def validate(self, attrs):
         attachment_ids = attrs.get("attachment_ids", [])
@@ -137,6 +144,7 @@ class CreateConsultationSerializer(serializers.ModelSerializer):
             service = LawyerService.objects.filter(
                 pk=service_id,
                 is_active=True,
+                moderation_status="APPROVED",
                 lawyer__is_active=True,
                 lawyer__lawyer_profile__is_active=True,
                 lawyer__lawyer_profile__review_status="APPROVED",
@@ -167,6 +175,10 @@ class CreateConsultationSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         attachment_ids = validated_data.pop("attachment_ids", [])
         service = validated_data.pop("_lawyer_service", None)
+        initial_price = validated_data.pop("initial_price")
+        validated_data.setdefault("title", f"استشارة {validated_data.get('specialty', '')}")
+        validated_data.setdefault("description", "سيتم توضيح تفاصيل الاستشارة داخل المحادثة.")
+        validated_data["client_budget"] = initial_price
         validated_data.pop("lawyer_service_id", None)
         if service:
             validated_data["lawyer_service"] = service
@@ -176,6 +188,27 @@ class CreateConsultationSerializer(serializers.ModelSerializer):
         if attachment_ids:
             Attachment.objects.filter(pk__in=attachment_ids).update(consultation=consultation)
         return consultation
+
+
+class ConsultationOfferSerializer(serializers.ModelSerializer):
+    lawyer_name = serializers.CharField(source="lawyer.name", read_only=True)
+    lawyer_rating = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ConsultationOffer
+        fields = ["id", "lawyer", "lawyer_name", "lawyer_rating", "amount", "message", "status", "created_at"]
+        read_only_fields = ["id", "lawyer", "lawyer_name", "lawyer_rating", "status", "created_at"]
+
+    def get_lawyer_rating(self, obj):
+        try:
+            return obj.lawyer.lawyer_profile.rating_avg
+        except ObjectDoesNotExist:
+            return None
+
+
+class CreateOfferSerializer(serializers.Serializer):
+    amount = serializers.IntegerField(min_value=100, max_value=5000)
+    message = serializers.CharField(required=False, allow_blank=True, max_length=1000)
 
 
 class LawyerFeedSerializer(serializers.ModelSerializer):
@@ -190,6 +223,7 @@ class LawyerFeedSerializer(serializers.ModelSerializer):
             "title",
             "description",
             "status",
+            "client_budget",
             "created_at",
             "attachment_ids",
         ]

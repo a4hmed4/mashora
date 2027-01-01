@@ -26,7 +26,7 @@ export function LawyerFeedCard({ item, onAccepted }: { item: LawyerFeedItem; onA
     setLoading(true);
     setError("");
     try {
-      await api.consultations.accept(item.id, amount);
+      await api.consultations.submitOffer(item.id, amount);
       onAccepted();
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : "تعذر قبول الطلب الآن.");
@@ -41,9 +41,8 @@ export function LawyerFeedCard({ item, onAccepted }: { item: LawyerFeedItem; onA
         <Text size={12} color={colors.gold} weight="bold">{consultationNumber(item.publicNumber)}</Text>
         <StatusPill status={item.status} />
       </View>
-      <Text size={16} weight="bold">{item.title}</Text>
       <Text size={13} color={colors.muted}>{specialtyLabel(item.specialty)} • {formatDate(item.createdAt)}</Text>
-      <Text size={14}>{item.description}</Text>
+      <Text size={13} color={colors.muted}>السعر المبدئي للعميل: يحدد داخل تفاصيل الطلب</Text>
       {item.attachmentIds?.length ? (
         <View style={styles.attachments}>
           <Text size={13} weight="bold">مرفقات الطلب</Text>
@@ -63,7 +62,7 @@ export function LawyerFeedCard({ item, onAccepted }: { item: LawyerFeedItem; onA
       ) : null}
       <Field label="أتعابك بالجنيه المصري" placeholder="من 100 إلى 5000" value={price} onChangeText={setPrice} keyboardType="number-pad" />
       {error ? <ErrorNotice message={error} /> : null}
-      <Button title="قبول وإرسال عرض السعر" loading={loading} onPress={accept} />
+      <Button title="إرسال عرض السعر" loading={loading} onPress={accept} />
     </Card>
   );
 }

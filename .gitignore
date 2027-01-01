@@ -18,3 +18,5 @@ mashora/
 .ruff_cache/
 staticfiles/
 media/
+docs/
+Frontend/.expo/

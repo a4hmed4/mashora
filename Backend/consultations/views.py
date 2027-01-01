@@ -5,8 +5,10 @@ from django.db import IntegrityError, transaction
 from django.db.models import Avg, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.generics import ListAPIView
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -14,15 +16,17 @@ from rest_framework.views import APIView
 from accounts.models import User
 from core.exceptions import Conflict
 from core.models import AuditLog
-from core.permissions import IsClient, IsLawyer, can_access_consultation, require_verified_account
+from core.permissions import IsVerifiedClient, IsVerifiedLawyer, IsClient, IsLawyer, can_access_consultation, require_verified_account
 from lawyers.models import LawOffice, LawyerEarning, LawyerProfile, OfficeEarning
 from payments.models import Payment
 
-from .models import Consultation, Rating, Specialty
+from .models import Consultation, ConsultationOffer, Rating, Specialty
 from .serializers import (
     AcceptSerializer,
     ConsultationSerializer,
     CreateConsultationSerializer,
+    ConsultationOfferSerializer,
+    CreateOfferSerializer,
     LawyerFeedSerializer,
     RatingSerializer,
 )
@@ -32,7 +36,7 @@ logger = logging.getLogger("mashora")
 
 
 class CreateView(APIView):
-    permission_classes = [IsClient]
+    permission_classes = [IsVerifiedClient]
 
     @extend_schema(request=CreateConsultationSerializer, responses={201: ConsultationSerializer})
     def post(self, request):
@@ -67,7 +71,7 @@ class CreateView(APIView):
     )
 )
 class MineView(ListAPIView):
-    permission_classes = [IsClient]
+    permission_classes = [IsVerifiedClient]
     serializer_class = ConsultationSerializer
 
     def get_queryset(self):
@@ -82,6 +86,9 @@ class MineView(ListAPIView):
 
 class DetailView(APIView):
     """Read and permanently delete a consultation for an authorized participant."""
+
+    from core.permissions import IsVerifiedAccount
+    permission_classes = [IsVerifiedAccount]
 
     @extend_schema(request=None, responses={200: ConsultationSerializer})
     def get(self, request, pk):
@@ -197,13 +204,37 @@ class DetailView(APIView):
 
 
 class CancelView(APIView):
-    permission_classes = [IsClient]
+    permission_classes = [IsVerifiedClient]
 
     @extend_schema(request=None, responses={200: ConsultationSerializer})
     def post(self, request, pk):
         require_verified_account(request.user)
         c = get_object_or_404(Consultation, pk=pk, client=request.user)
+        reason = str(request.data.get("reason", "")).strip()
+        if len(reason) < 3:
+            return Response({"error": {"code": "CANCELLATION_REASON_REQUIRED", "message": "اذكر سبب إلغاء الطلب."}}, status=400)
+        c.cancellation_reason = reason[:500]
+        c.save(update_fields=("cancellation_reason",))
         return Response(ConsultationSerializer(transition(c, "CANCELLED", request.user)).data)
+
+
+class RevisionUpdateView(APIView):
+    permission_classes = [IsVerifiedClient]
+
+    def patch(self, request, pk):
+        require_verified_account(request.user)
+        c = get_object_or_404(Consultation, pk=pk, client=request.user, revision_requested=True)
+        title = str(request.data.get("title", c.title)).strip()
+        description = str(request.data.get("description", c.description)).strip()
+        if len(title) < 4 or len(description) < 10:
+            raise ValidationError("يجب تحديث عنوان ووصف الاستشارة بشكل واضح.")
+        c.title = title[:200]
+        c.description = description
+        c.revision_requested = False
+        c.revision_reason = ""
+        c.save(update_fields=("title", "description", "revision_requested", "revision_reason"))
+        AuditLog.objects.create(actor=request.user, action="consultation.revision_submitted", object_type="Consultation", object_id=str(c.pk))
+        return Response(ConsultationSerializer(c).data)
 
 
 @extend_schema_view(
@@ -212,11 +243,13 @@ class CancelView(APIView):
     )
 )
 class LawyerFeed(ListAPIView):
-    permission_classes = [IsLawyer]
+    permission_classes = [IsVerifiedLawyer]
     serializer_class = LawyerFeedSerializer
 
     def get_queryset(self):
-        p = get_object_or_404(LawyerProfile, user=self.request.user, is_active=True)
+        p = LawyerProfile.objects.filter(user=self.request.user, is_active=True).first()
+        if p is None:
+            raise PermissionDenied("ملف المحامي غير مفعل. أكمل التوثيق وانتظر اعتماد الإدارة.")
         qs = Consultation.objects.filter(status="AVAILABLE").filter(
             Q(requested_lawyer=self.request.user)
             | Q(requested_lawyer__isnull=True, specialty__in=p.specialties)
@@ -225,20 +258,96 @@ class LawyerFeed(ListAPIView):
         return qs.filter(specialty=specialty) if specialty else qs
 
 
+class ConsultationOffersView(APIView):
+    def get(self, request, pk):
+        require_verified_account(request.user)
+        consultation = get_object_or_404(Consultation, pk=pk)
+        if request.user.pk not in (consultation.client_id, consultation.lawyer_id):
+            raise PermissionDenied("لا تملك صلاحية الاطلاع على عروض هذه الاستشارة")
+        return Response(ConsultationOfferSerializer(consultation.offers.select_related("lawyer"), many=True).data)
+
+    def post(self, request, pk):
+        require_verified_account(request.user)
+        if request.user.role != User.Role.LAWYER:
+            raise PermissionDenied("إرسال العروض متاح للمحامي فقط")
+        consultation = get_object_or_404(Consultation, pk=pk, status=Consultation.Status.AVAILABLE)
+        profile = LawyerProfile.objects.filter(user=request.user, is_active=True, review_status=LawyerProfile.ReviewStatus.APPROVED).first()
+        if not profile or consultation.specialty not in profile.specialties:
+            raise PermissionDenied("هذه الاستشارة خارج تخصصاتك")
+        serializer = CreateOfferSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        offer = ConsultationOffer.objects.create(consultation=consultation, lawyer=request.user, **serializer.validated_data)
+        _broadcast_negotiation(consultation, "offer.created", ConsultationOfferSerializer(offer).data)
+        return Response(ConsultationOfferSerializer(offer).data, status=201)
+
+
+def _broadcast_negotiation(consultation, event_type, data):
+    try:
+        async_to_sync(get_channel_layer().group_send)(
+            f"consultation_negotiation_{consultation.pk}",
+            {"type": "negotiation.event", "data": {"event": event_type, **data}},
+        )
+    except Exception:
+        logger.exception("Could not broadcast consultation negotiation event")
+
+
+class ConsultationBudgetView(APIView):
+    permission_classes = [IsVerifiedClient]
+
+    def patch(self, request, pk):
+        consultation = get_object_or_404(Consultation, pk=pk, client=request.user, status=Consultation.Status.AVAILABLE)
+        amount = request.data.get("amount")
+        try:
+            amount = int(amount)
+        except (TypeError, ValueError):
+            raise ValidationError({"amount": "أدخل مبلغًا صحيحًا."})
+        if not settings.MIN_CONSULTATION_PRICE <= amount <= settings.MAX_CONSULTATION_PRICE:
+            raise ValidationError({"amount": "المبلغ يجب أن يكون بين 100 و5000 جنيه."})
+        consultation.client_budget = amount
+        consultation.save(update_fields=("client_budget",))
+        _broadcast_negotiation(consultation, "budget.updated", {"amount": amount})
+        return Response(ConsultationSerializer(consultation).data)
+
+
+class AcceptOfferView(APIView):
+    permission_classes = [IsVerifiedClient]
+
+    def post(self, request, pk, offer_id):
+        consultation = get_object_or_404(Consultation, pk=pk, client=request.user, status=Consultation.Status.AVAILABLE)
+        offer = get_object_or_404(consultation.offers, pk=offer_id, status=ConsultationOffer.Status.PROPOSED)
+        consultation = accept_consultation(consultation.pk, offer.lawyer, offer.amount)
+        offer.status = ConsultationOffer.Status.ACCEPTED
+        offer.save(update_fields=("status",))
+        consultation.offers.filter(status=ConsultationOffer.Status.PROPOSED).exclude(pk=offer.pk).update(status=ConsultationOffer.Status.REJECTED)
+        _broadcast_negotiation(consultation, "offer.accepted", {"offerId": offer.pk, "amount": offer.amount})
+        return Response(ConsultationSerializer(consultation).data)
+
+
+class RejectOfferView(APIView):
+    permission_classes = [IsVerifiedClient]
+
+    def post(self, request, pk, offer_id):
+        consultation = get_object_or_404(Consultation, pk=pk, client=request.user, status=Consultation.Status.AVAILABLE)
+        offer = get_object_or_404(consultation.offers, pk=offer_id, status=ConsultationOffer.Status.PROPOSED)
+        offer.status = ConsultationOffer.Status.REJECTED
+        offer.save(update_fields=("status",))
+        _broadcast_negotiation(consultation, "offer.rejected", {"offerId": offer.pk})
+        return Response(ConsultationOfferSerializer(offer).data)
+
+
 class AcceptView(APIView):
-    permission_classes = [IsLawyer]
+    permission_classes = [IsVerifiedLawyer]
 
     @extend_schema(request=AcceptSerializer, responses={200: ConsultationSerializer})
     def post(self, request, pk):
-        require_verified_account(request.user)
-        profile = LawyerProfile.objects.filter(user=request.user, is_active=True).first()
-        if not profile:
-            raise PermissionDenied("حساب المحامي غير مفعل")
-        s = AcceptSerializer(data=request.data)
-        s.is_valid(raise_exception=True)
-        # The service rechecks specialty after taking the consultation row lock.
-        c = accept_consultation(pk, request.user, s.validated_data["price"])
-        return Response(ConsultationSerializer(c).data)
+        consultation = get_object_or_404(Consultation, pk=pk, status=Consultation.Status.AVAILABLE)
+        if consultation.specialty not in (LawyerProfile.objects.get(user=request.user).specialties):
+            raise PermissionDenied("هذه الاستشارة خارج تخصصات حسابك")
+        serializer = CreateOfferSerializer(data={"amount": request.data.get("price"), "message": request.data.get("message", "")})
+        serializer.is_valid(raise_exception=True)
+        offer = ConsultationOffer.objects.create(consultation=consultation, lawyer=request.user, **serializer.validated_data)
+        _broadcast_negotiation(consultation, "offer.created", ConsultationOfferSerializer(offer).data)
+        return Response(ConsultationOfferSerializer(offer).data, status=201)
 
 
 @extend_schema_view(
@@ -249,7 +358,7 @@ class AcceptView(APIView):
     )
 )
 class LawyerMine(ListAPIView):
-    permission_classes = [IsLawyer]
+    permission_classes = [IsVerifiedLawyer]
     serializer_class = ConsultationSerializer
 
     def get_queryset(self):
@@ -261,7 +370,7 @@ class LawyerMine(ListAPIView):
 
 
 class CompleteView(APIView):
-    permission_classes = [IsLawyer]
+    permission_classes = [IsVerifiedLawyer]
 
     @extend_schema(request=None, responses={200: ConsultationSerializer})
     def post(self, request, pk):
@@ -275,7 +384,7 @@ class CompleteView(APIView):
 
 
 class RatingView(APIView):
-    permission_classes = [IsClient]
+    permission_classes = [IsVerifiedClient]
 
     @extend_schema(request=RatingSerializer, responses={201: RatingSerializer})
     def post(self, request, pk):

@@ -3,7 +3,7 @@ import * as DocumentPicker from "expo-document-picker";
 import { useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
-import { ApiError, api, uploadFile } from "@/api/client";
+import { ApiError, api, getLocalFileSize } from "@/api/client";
 import { BackButton, Button, Card, ErrorNotice, Field, Screen, Text, TopBar } from "@/components/ui";
 import type { Specialty } from "@/types/api";
 import { colors, radii, spacing } from "@/theme";
@@ -18,7 +18,7 @@ const options: { value: Specialty; label: string; glyph: string }[] = [
   { value: "LABOR", label: "العمالي", glyph: "ع" },
 ];
 
-type PreparedAttachment = { id: number; name: string; kind: "PDF" | "IMAGE" };
+type PreparedAttachment = { id: number; name: string; kind: "DOCUMENT" };
 
 export default function CreateConsultationScreen() {
   const { user } = useAuth();
@@ -27,8 +27,7 @@ export default function CreateConsultationScreen() {
     ? (params.specialty as Specialty)
     : null;
   const [specialty, setSpecialty] = useState<Specialty | null>(initialSpecialty);
-  const [title, setTitle] = useState(params.serviceTitle ? `استشارة حول: ${params.serviceTitle}` : "");
-  const [description, setDescription] = useState("");
+  const [initialPrice, setInitialPrice] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [attachments, setAttachments] = useState<PreparedAttachment[]>([]);
@@ -40,7 +39,7 @@ export default function CreateConsultationScreen() {
   const chooseAttachments = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
-        type: ["application/pdf", "image/jpeg", "image/png"],
+        type: "*/*",
         copyToCacheDirectory: true,
         multiple: true,
       });
@@ -49,16 +48,14 @@ export default function CreateConsultationScreen() {
       setError("");
       const uploaded: PreparedAttachment[] = [];
       for (const file of result.assets) {
-        const mimeType = file.mimeType ?? "";
-        const kind = mimeType === "application/pdf" ? "PDF" : mimeType === "image/jpeg" || mimeType === "image/png" ? "IMAGE" : null;
-        if (!kind || !file.size || file.size > 10 * 1024 * 1024) {
-          throw new Error("أرفق ملفات PDF أو JPEG أو PNG، بحد أقصى 10 ميجابايت للملف.");
+        const mimeType = file.mimeType?.toLowerCase() || "application/octet-stream";
+        const kind = "DOCUMENT" as const;
+        const size = await getLocalFileSize(file.uri, file.size);
+        if (!size || size > 100 * 1024 * 1024) {
+          throw new Error("حجم الملف يجب ألا يتجاوز 100 ميجابايت.");
         }
-        const presigned = await api.uploads.presign({ kind, fileName: file.name, mimeType, sizeBytes: file.size });
-        await uploadFile(file.uri, presigned.uploadUrl, mimeType, file.file);
-        const confirmed = await api.uploads.confirm(presigned.attachmentId);
-        if (!confirmed.verified) throw new Error("تعذر التحقق من أحد الملفات المرفقة.");
-        uploaded.push({ id: presigned.attachmentId, name: file.name, kind });
+        const attachmentId = (await api.uploads.directUpload(file.uri, file.name, mimeType)).attachmentId;
+        uploaded.push({ id: attachmentId, name: file.name, kind });
       }
       setAttachments((current) => [...current, ...uploaded]);
     } catch (caught) {
@@ -70,8 +67,9 @@ export default function CreateConsultationScreen() {
 
   const submit = async () => {
     if (!user?.isVerified) { router.push("/account/verification"); return; }
-    if (!specialty || title.trim().length < 4 || description.trim().length < 10) {
-      setError("اختر التخصص واكتب عنواناً ووصفاً واضحين للاستشارة.");
+    const amount = Number(initialPrice.replace(/[^\d]/g, ""));
+    if (!specialty || !Number.isInteger(amount) || amount < 100 || amount > 5000) {
+      setError("اختر الفئة وحدد سعراً مبدئياً بين 100 و5000 جنيه.");
       return;
     }
     setLoading(true);
@@ -79,8 +77,7 @@ export default function CreateConsultationScreen() {
     try {
       const consultation = await api.consultations.create({
         specialty,
-        title: title.trim(),
-        description: description.trim(),
+        initialPrice: amount,
         attachmentIds: attachments.map((item) => item.id),
         ...(params.serviceId ? { lawyerServiceId: Number(params.serviceId) } : {}),
       });
@@ -118,24 +115,11 @@ export default function CreateConsultationScreen() {
           ))}
         </View>
       </View>
-      <Field label="عنوان الطلب" placeholder="مثال: مراجعة عقد إيجار" value={title} onChangeText={setTitle} maxLength={200} />
-      <Field
-        label="اشرح تفاصيل استشارتك"
-        placeholder="اشرح الوقائع بترتيبها الزمني، وما الإجراء أو النتيجة التي تحتاج إليها. لا ترسل بيانات دخول أو دفع."
-        value={description}
-        onChangeText={setDescription}
-        multiline
-        maxLength={10000}
-      />
-      <Card style={styles.hints}>
-        <Text weight="bold">لإجابة أدق، وضّح:</Text>
-        <Text size={13} color={colors.muted}>• ماذا حدث؟ ومتى بدأ الموضوع؟</Text>
-        <Text size={13} color={colors.muted}>• ما المستندات أو المراسلات المتاحة؟</Text>
-        <Text size={13} color={colors.muted}>• ما النتيجة التي تريد الوصول إليها؟</Text>
-      </Card>
+      <Field label="السعر المبدئي بالجنيه" placeholder="مثال: 500" value={initialPrice} onChangeText={setInitialPrice} keyboardType="number-pad" />
+      <Card style={styles.hints}><Text weight="bold">كيف تعمل العروض؟</Text><Text size={13} color={colors.muted}>ضع الفئة والسعر المبدئي فقط. يرسل المحامون عروضهم أو يقترحون سعرًا جديدًا، ويمكنك التفاوض معهم داخل المحادثة حتى تختار العرض المناسب.</Text></Card>
       <Card>
         <Text weight="bold">مستندات مساندة (اختياري)</Text>
-        <Text size={12} color={colors.muted}>PDF أو صورة JPEG/PNG، حتى 10 ميجابايت لكل ملف.</Text>
+        <Text size={12} color={colors.muted}>يمكنك رفع أي نوع ملف، حتى 100 ميجابايت لكل ملف.</Text>
         <Button title="اختيار مستندات أو صور" variant="outline" loading={loading} onPress={chooseAttachments} />
         {attachments.map((file) => <Text key={file.id} size={12} color={colors.green}>✓ {file.name}</Text>)}
       </Card>
@@ -143,7 +127,6 @@ export default function CreateConsultationScreen() {
         <Text weight="bold" color={colors.navy}>خصوصيتك محفوظة</Text>
         <Text size={12} color={colors.muted}>لا نعرض تفاصيل القضية أو المرفقات إلا للمحامي الذي يقبل الطلب والأطراف المخولين.</Text>
       </Card>
-      <Text size={12} color={colors.muted} style={{ alignSelf: "flex-start" }}>{description.length}/10000</Text>
       {error ? <ErrorNotice message={error} /> : null}
       <Button title="إرسال طلب الاستشارة" loading={loading} disabled={!specialty} onPress={submit} />
     </Screen>

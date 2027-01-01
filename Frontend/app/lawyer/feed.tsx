@@ -7,6 +7,7 @@ import { BackButton, Button, EmptyState, ErrorNotice, Screen, Text, TopBar } fro
 import type { LawyerFeedItem } from "@/types/api";
 import type { Specialty } from "@/types/api";
 import { colors, radii, spacing } from "@/theme";
+import { useAuth } from "@/auth/AuthProvider";
 
 const specialties: (Specialty | undefined)[] = [undefined, "CRIMINAL", "CIVIL", "FAMILY", "COMMERCIAL", "REAL_ESTATE", "LABOR"];
 const labels: Record<Specialty, string> = {
@@ -15,6 +16,7 @@ const labels: Record<Specialty, string> = {
 };
 
 export default function LawyerFeedScreen() {
+  const { user } = useAuth();
   const [results, setResults] = useState<LawyerFeedItem[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -23,6 +25,12 @@ export default function LawyerFeedScreen() {
   const [specialty, setSpecialty] = useState<Specialty | undefined>();
 
   const load = useCallback(async () => {
+    if (!user?.isVerified) {
+      setResults([]);
+      setNext(null);
+      setLoading(false);
+      return;
+    }
     try {
       setError("");
       const page = await api.consultations.feed(specialty);
@@ -33,11 +41,12 @@ export default function LawyerFeedScreen() {
     } finally {
       setLoading(false);
     }
-  }, [specialty]);
+  }, [specialty, user?.isVerified]);
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   const loadMore = async () => {
+    if (!user?.isVerified) return;
     const cursor = cursorFromNext(next);
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
@@ -51,6 +60,12 @@ export default function LawyerFeedScreen() {
       setLoadingMore(false);
     }
   };
+
+  if (!user?.isVerified) return <Screen>
+    <TopBar title="طلبات المحامين" trailing={<BackButton fallback="/(tabs)" />} />
+    <EmptyState title="أكمل توثيق حسابك" hint="يمكنك رفع مستندات التوثيق من صفحة حسابي." />
+    <Button title="إكمال البيانات" onPress={() => router.push("/account/verification")} />
+  </Screen>;
 
   return (
     <Screen>

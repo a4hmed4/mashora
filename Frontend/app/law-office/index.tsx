@@ -2,12 +2,14 @@ import { useCallback, useState } from "react";
 import { Pressable, View } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import { api, ApiError } from "@/api/client";
+import { useAuth } from "@/auth/AuthProvider";
 import { Button, Card, EmptyState, ErrorNotice, Screen, Text, TopBar } from "@/components/ui";
 import { formatEGP, formatNumber } from "@/format";
 import type { LawOfficeDashboard as DashboardData } from "@/types/api";
 import { colors, radii, spacing } from "@/theme";
 
 export default function LawOfficeDashboard() {
+  const { user } = useAuth();
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState("");
   const load = useCallback(async () => {
@@ -33,10 +35,10 @@ export default function LawOfficeDashboard() {
       <Card style={styles.modeCard}>
         <Text size={18} weight="bold">العمل من وضع المحامي</Text>
         <Text size={12} color={colors.muted}>اختر محاميًا معتمدًا لعرض الاستشارات المتاحة باسمه وقبولها، ثم متابعة المحادثات والاستشارات النشطة. ستظل جلسة الدخول وسجل الإجراءات باسم المكتب.</Text>
-        {data.lawyers.filter((lawyer) => lawyer.isActive).length ? data.lawyers.filter((lawyer) => lawyer.isActive).map((lawyer) => <View key={lawyer.id} style={styles.modeRow}>
-          <View style={{ flex: 1 }}><Text weight="bold">{lawyer.name}</Text><Text size={11} color={colors.muted}>★ {Number(lawyer.ratingAvg).toFixed(1)} · نشطة {lawyer.activeConsultations} · مكتملة {lawyer.completedConsultations}</Text></View>
-          <Button title="فتح وضع المحامي" onPress={() => router.push({ pathname: "/law-office/lawyer/[id]", params: { id: lawyer.id, name: lawyer.name } })} />
-        </View>) : <Text size={12} color={colors.orange}>لا يوجد محامٍ معتمد الآن. ستظهر خيارات التبديل بعد اعتماد الإدارة.</Text>}
+        <View style={styles.modeRow}>
+          <View style={{ flex: 1 }}><Text weight="bold">{user?.name ?? "صاحب المكتب"}</Text><Text size={11} color={colors.muted}>وضع المحامي الخاص بصاحب المكتب</Text></View>
+          <Button title="فتح وضع المحامي" onPress={() => router.push({ pathname: "/law-office/lawyer/[id]", params: { id: user?.id ?? "", name: user?.name ?? "صاحب المكتب", ownerName: user?.name ?? "صاحب المكتب" } })} />
+        </View>
       </Card>
       <Pressable onPress={() => router.push("/(tabs)/office-wallet")}>
         <Card style={styles.wallet}>
@@ -51,9 +53,10 @@ export default function LawOfficeDashboard() {
       {data.lawyers.slice(0, 3).map((lawyer) => <Card key={lawyer.id}><View style={styles.sectionHead}><View><Text weight="bold">{lawyer.name}</Text><Text size={11} color={colors.muted}>{lawyer.phone ?? ""} · {lawyer.isActive ? "نشط" : "بانتظار التفعيل"}</Text></View><Text size={12} color={colors.gold} weight="bold">★ {Number(lawyer.ratingAvg).toFixed(1)}</Text></View><Text size={12} color={colors.muted}>مكتملة {lawyer.completedConsultations} · نشطة {lawyer.activeConsultations} · خدمات {lawyer.servicesCount}</Text></Card>)}
       {!data.lawyerCount ? <EmptyState title="أضف أول محامٍ إلى فريق المكتب" hint="ستظهر هنا استشارات المحامين وخدماتهم بعد انضمامهم." /> : null}
       <View style={styles.sectionHead}><View><Text size={17} weight="bold">خدمات الفريق</Text><Text size={12} color={colors.muted}>الخدمات المنشورة من محامي المكتب</Text></View></View>
-      {data.services.map((service) => <Pressable key={service.id} onPress={() => router.push({ pathname: "/services/[id]", params: { id: String(service.id) } })}><Card style={{ ...styles.service, backgroundColor: service.backgroundColor }}><Text size={12} color="#E7EDF4">{service.lawyerName} · {service.officeName ?? "محامٍ"}</Text><Text size={17} color={colors.surface} weight="bold">{service.title}</Text><Text size={12} color="#EDF2F6" numberOfLines={2}>{service.details}</Text></Card></Pressable>)}
+      {data.services.map((service) => <Pressable key={service.id} onPress={() => router.push({ pathname: "/services/[id]", params: { id: String(service.id) } })}><Card style={{ ...styles.service, backgroundColor: service.backgroundColor }}><Text size={12} color="#E7EDF4">{service.lawyerName} · {service.officeName ?? "محامٍ"}</Text><Text size={17} color={colors.surface} weight="bold">{service.title}</Text><Text size={12} color="#EDF2F6">اضغط لعرض التفاصيل</Text></Card></Pressable>)}
       {!data.services.length ? <Card><Text color={colors.muted}>ستظهر خدمات المحامين المنشورة هنا.</Text></Card> : null}
       <Button title="إدارة فريق المحامين" variant="outline" onPress={() => router.push("/(tabs)/office-team")} />
+      <Button title="إدارة خدمات المكتب" variant="outline" onPress={() => router.push("/law-office/services")} />
     </> : null}
   </Screen>;
 }

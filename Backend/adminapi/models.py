@@ -8,6 +8,7 @@ class PlatformWithdrawal(models.Model):
     class Method(models.TextChoices):
         BANK = "BANK", "تحويل بنكي"
         WALLET = "WALLET", "محفظة إلكترونية"
+        CARD = "CARD", "فيزا"
 
     class Status(models.TextChoices):
         PENDING = "PENDING", "بانتظار التحويل"

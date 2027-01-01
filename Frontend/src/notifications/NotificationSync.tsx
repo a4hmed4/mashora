@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Platform } from "react-native";
 import * as Notifications from "expo-notifications";
+import Constants from "expo-constants";
 import { api, registerForPushNotifications } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 
@@ -8,6 +9,7 @@ export function NotificationSync() {
   const { user } = useAuth();
   useEffect(() => {
     if (!user) return;
+    if (Constants.appOwnership === "expo") return;
     let live = true;
     let initialized = false;
     const seen = new Set<number>();

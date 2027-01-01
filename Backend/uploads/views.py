@@ -1,4 +1,5 @@
 import io
+import logging
 import uuid
 
 import boto3
@@ -14,7 +15,9 @@ from rest_framework.views import APIView
 
 from consultations.models import Attachment
 from core.models import AuditLog
-from core.permissions import IsClientLawyerOrOffice, can_access_consultation
+from core.permissions import IsClientLawyerOrOffice, account_is_verified, can_access_consultation, require_verified_account
+from core.pagination import DefaultCursorPagination
+from accounts.models import User
 
 from .serializers import (
     ConfirmUploadResponseSerializer,
@@ -22,6 +25,8 @@ from .serializers import (
     PresignResponseSerializer,
     PresignSerializer,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def s3(public=False):
@@ -37,12 +42,12 @@ def s3(public=False):
     )
 
 
-def ensure_bucket(client):
+def ensure_bucket(client, *, configure_cors=True):
     try:
         client.head_bucket(Bucket=settings.AWS_STORAGE_BUCKET_NAME)
     except Exception:
         client.create_bucket(Bucket=settings.AWS_STORAGE_BUCKET_NAME)
-    if settings.CORS_ALLOWED_ORIGINS:
+    if configure_cors and settings.CORS_ALLOWED_ORIGINS:
         client.put_bucket_cors(
             Bucket=settings.AWS_STORAGE_BUCKET_NAME,
             CORSConfiguration={
@@ -64,6 +69,8 @@ class PresignView(APIView):
 
     @extend_schema(request=PresignSerializer, responses={201: PresignResponseSerializer})
     def post(self, request):
+        if not account_is_verified(request.user) and request.data.get("purpose") != "VERIFICATION":
+            require_verified_account(request.user)
         ser = PresignSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         d = ser.validated_data
@@ -91,6 +98,54 @@ class PresignView(APIView):
         )
 
 
+class DirectUploadView(APIView):
+    permission_classes = [IsClientLawyerOrOffice]
+
+    def post(self, request):
+        if not account_is_verified(request.user) and request.data.get("purpose") != "VERIFICATION":
+            require_verified_account(request.user)
+        upload = request.FILES.get("file")
+        if not upload:
+            return Response({"error": {"code": "FILE_REQUIRED", "message": "اختر ملفًا أولاً", "details": {}}}, status=400)
+        if upload.size <= 0 or upload.size > 100 * 1024 * 1024:
+            return Response({"error": {"code": "INVALID_UPLOAD", "message": "حجم الملف يجب ألا يتجاوز 100 ميجابايت", "details": {}}}, status=400)
+        key = f"{request.user.id}/{uuid.uuid4()}"
+        try:
+            client = s3()
+            ensure_bucket(client, configure_cors=False)
+            client.put_object(
+                Bucket=settings.AWS_STORAGE_BUCKET_NAME,
+                Key=key,
+                Body=upload,
+                ContentType=upload.content_type or "application/octet-stream",
+            )
+        except Exception:
+            logger.exception("Direct upload to object storage failed")
+            return Response(
+                {
+                    "error": {
+                        "code": "STORAGE_UNAVAILABLE",
+                        "message": "خدمة تخزين الملفات غير متاحة. شغّل object-storage ثم حاول مرة أخرى.",
+                        "details": {},
+                    }
+                },
+                status=503,
+            )
+        kind = request.data.get("kind", "DOCUMENT")
+        if kind not in {Attachment.Kind.DOCUMENT, Attachment.Kind.PDF, Attachment.Kind.IMAGE, Attachment.Kind.VOICE}:
+            kind = Attachment.Kind.DOCUMENT
+        attachment = Attachment.objects.create(
+            uploader=request.user,
+            kind=kind,
+            file_name=upload.name[:255],
+            mime_type=upload.content_type or "application/octet-stream",
+            size_bytes=upload.size,
+            storage_key=key,
+            verified_at=timezone.now(),
+        )
+        return Response({"verified": True, "attachmentId": attachment.id}, status=201)
+
+
 class ConfirmUpload(APIView):
     permission_classes = [IsClientLawyerOrOffice]
 
@@ -100,8 +155,8 @@ class ConfirmUpload(APIView):
         meta = s3().head_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=a.storage_key)
         actual_size = int(meta.get("ContentLength", 0))
         response = s3().get_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=a.storage_key)
-        data = response["Body"].read(10 * 1024 * 1024 + 1)
-        size_limit = 5 * 1024 * 1024 if a.kind == "VOICE" else 10 * 1024 * 1024
+        data = response["Body"].read(100 * 1024 * 1024 + 1)
+        size_limit = 5 * 1024 * 1024 if a.kind == "VOICE" else 100 * 1024 * 1024
         real = None
         if data.startswith(b"%PDF-"):
             real = "application/pdf"
@@ -130,7 +185,9 @@ class ConfirmUpload(APIView):
             and data[1] & 0xF6 == 0xF0
         ):
             real = "audio/aac"
-        if (
+        # Generic consultation files intentionally do not require a known extension
+        # or magic signature. Storage size and complete-upload checks still apply.
+        if a.kind != "DOCUMENT" and (
             real not in {a.mime_type, "audio/mp4" if a.mime_type == "audio/x-m4a" else a.mime_type, "image/jpeg" if a.mime_type == "image/jpg" else a.mime_type}
             or actual_size <= 0
             or actual_size > size_limit
@@ -174,6 +231,58 @@ class ConfirmUpload(APIView):
         a.verified_at = timezone.now()
         a.save(update_fields=["verified_at", "size_bytes", "duration_sec"])
         return Response({"verified": True, "attachmentId": a.id})
+
+
+class ProfessionalFileRecordsView(APIView):
+    """List consultation files visible to the assigned lawyer or owning office."""
+
+    permission_classes = [IsClientLawyerOrOffice]
+
+    def get(self, request):
+        if request.user.role not in (User.Role.LAWYER, User.Role.LAW_OFFICE):
+            raise PermissionDenied("سجل ملفات القضايا متاح للمحامين والمكاتب فقط")
+        if request.user.role == User.Role.LAWYER:
+            scope = Q(consultation__lawyer=request.user)
+        else:
+            scope = Q(consultation__lawyer__lawyer_profile__office__owner=request.user)
+        files = Attachment.objects.filter(
+            scope,
+            consultation__isnull=False,
+            verified_at__isnull=False,
+        ).select_related("consultation", "consultation__client", "consultation__lawyer").order_by("-created_at", "-id")
+        paginator = DefaultCursorPagination()
+        page = paginator.paginate_queryset(files, request, view=self)
+        results = []
+        for attachment in page:
+            consultation = attachment.consultation
+            client = consultation.client
+            lawyer = consultation.lawyer
+            results.append({
+                "id": attachment.id,
+                "fileName": attachment.file_name,
+                "mimeType": attachment.mime_type,
+                "sizeBytes": attachment.size_bytes,
+                "createdAt": attachment.created_at,
+                "consultation": {
+                    "id": str(consultation.id),
+                    "publicNumber": consultation.public_number,
+                    "title": consultation.title,
+                    "specialty": consultation.specialty,
+                    "status": consultation.status,
+                    "createdAt": consultation.created_at,
+                },
+                "owner": {
+                    "id": str(client.id),
+                    "name": client.name,
+                    "phone": client.phone,
+                    "email": client.email,
+                },
+                "assignedLawyer": {
+                    "id": str(lawyer.id) if lawyer else None,
+                    "name": lawyer.name if lawyer else None,
+                },
+            })
+        return paginator.get_paginated_response(results)
 
 
 class DownloadView(APIView):

@@ -16,7 +16,7 @@ export default function AdminFinanceScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const [platformAmount, setPlatformAmount] = useState("");
   const [platformDestination, setPlatformDestination] = useState("");
-  const [platformMethod, setPlatformMethod] = useState<"BANK" | "WALLET">("BANK");
+  const [platformMethod, setPlatformMethod] = useState<"BANK" | "WALLET" | "CARD">("BANK");
   const [platformBusy, setPlatformBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [section, setSection] = useState<"LAWYER_EARNINGS" | "OFFICE_EARNINGS" | "TRANSFERS">("LAWYER_EARNINGS");
@@ -107,14 +107,14 @@ export default function AdminFinanceScreen() {
         {showPlatformForm ? <View style={{ gap: 8 }}>
           <Text size={12} color={colors.orange}>يسجل النظام الطلب فقط. حوّل المبلغ عبر البنك أو المحفظة يدوياً، ثم أكّد التحويل بعد إرساله فعلياً.</Text>
           <Field label="المبلغ بالجنيه" value={platformAmount} onChangeText={setPlatformAmount} keyboardType="number-pad" />
-          <View style={{ flexDirection: "row", gap: 8 }}><Button title="تحويل بنكي" variant={platformMethod === "BANK" ? "primary" : "outline"} onPress={() => setPlatformMethod("BANK")} /><Button title="محفظة إلكترونية" variant={platformMethod === "WALLET" ? "primary" : "outline"} onPress={() => setPlatformMethod("WALLET")} /></View>
-          <Field label="رقم الحساب أو المحفظة" value={platformDestination} onChangeText={setPlatformDestination} />
+          <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}><Button title="تحويل بنكي" variant={platformMethod === "BANK" ? "primary" : "outline"} onPress={() => setPlatformMethod("BANK")} /><Button title="محفظة إلكترونية" variant={platformMethod === "WALLET" ? "primary" : "outline"} onPress={() => setPlatformMethod("WALLET")} /><Button title="فيزا" variant={platformMethod === "CARD" ? "primary" : "outline"} onPress={() => setPlatformMethod("CARD")} /></View>
+          <Field label={platformMethod === "CARD" ? "رقم الفيزا وبياناتها" : platformMethod === "WALLET" ? "رقم الحساب أو المحفظة" : "بيانات الحساب البنكي"} value={platformDestination} onChangeText={setPlatformDestination} />
           <Button title="إنشاء طلب السحب" loading={platformBusy} disabled={!platformAmount || !platformDestination.trim()} onPress={() => void requestPlatformWithdrawal()} />
         </View> : null}
         {showPlatformHistory ? <View style={{ gap: 8 }}>
           {!data.platformWithdrawals.length ? <Text size={12} color={colors.muted}>لا توجد طلبات سحب مسجلة للمنصة.</Text> : null}
           {data.platformWithdrawals.map((item) => <View key={`platform-${item.id}`} style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 8, gap: 4 }}>
-            <Text weight="bold">{formatEGP(item.amount)} · {item.method === "BANK" ? "تحويل بنكي" : "محفظة إلكترونية"}</Text>
+            <Text weight="bold">{formatEGP(item.amount)} · {item.method === "BANK" ? "تحويل بنكي" : item.method === "CARD" ? "فيزا" : "محفظة إلكترونية"}</Text>
             <Text size={11} color={colors.muted}>{platformStatus(item.status)} · أنشأه {item.createdBy} · {item.destination}</Text>
             {item.status === "PENDING" ? <View style={{ flexDirection: "row", gap: 8 }}><Button title="تأكيد التحويل" loading={busy === `platform:${item.id}:paid`} onPress={() => void settlePlatformWithdrawal(item.id, "paid")} /><Button title="إلغاء" variant="outline" loading={busy === `platform:${item.id}:reject`} onPress={() => void settlePlatformWithdrawal(item.id, "reject")} /></View> : null}
           </View>)}
@@ -176,7 +176,7 @@ function WithdrawalCard({ item, busy, onAction }: { item: AdminWithdrawalItem; b
   const next = item.status === "PENDING" ? "approve" : "paid";
   return <Card>
     <Text weight="bold">{item.recipient} · {formatEGP(item.amount)}</Text>
-    <Text size={12} color={colors.muted}>{item.method === "BANK" ? "تحويل بنكي" : "محفظة إلكترونية"} · {item.status === "PENDING" ? "بانتظار الموافقة" : "بانتظار التحويل"}</Text>
+    <Text size={12} color={colors.muted}>{item.method === "BANK" ? "تحويل بنكي" : item.method === "CARD" ? "فيزا" : "محفظة إلكترونية"} · {item.status === "PENDING" ? "بانتظار الموافقة" : "بانتظار التحويل"}</Text>
     <Text size={12}>بيانات التحويل: {item.destination}</Text>
     <Button title={next === "approve" ? "الموافقة على السحب" : "تأكيد التحويل"} loading={busy === `${kind}:${item.id}:${next}`} onPress={() => onAction(next)} />
     {item.status === "PENDING" ? <Button title="رفض الطلب" variant="outline" loading={busy === `${kind}:${item.id}:reject`} onPress={() => onAction("reject")} /> : null}

@@ -31,6 +31,7 @@ export default function ConsultationsScreen() {
   const isLawyer = user?.role === "LAWYER";
 
   const load = useCallback(async () => {
+    if (!user) return;
     setLoading(true);
     setError("");
     try {
@@ -46,7 +47,7 @@ export default function ConsultationsScreen() {
     } finally {
       setLoading(false);
     }
-  }, [isLawyer, status]);
+  }, [isLawyer, status, user]);
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
@@ -70,6 +71,7 @@ export default function ConsultationsScreen() {
   return (
     <Screen>
       <TopBar title="استشاراتي" subtitle={isLawyer ? "الطلبات التي قبلتها" : "كل طلباتك القانونية"} />
+      {!isLawyer ? <Button title="＋ إضافة استشارة جديدة" onPress={() => router.push("/consultations/new")} /> : null}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
         {statusOptions.map((option) => (
           <Button
